@@ -1,0 +1,8 @@
+{
+  "name": "token-grid",
+  "label": "Token Grid",
+  "description": "Explore the current profile's recorded usage by lab and model.",
+  "icon": "ChartColumn",
+  "version": "0.1.0",
+  "api": "plugin_api.py"
+}
