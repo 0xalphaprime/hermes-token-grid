@@ -8,8 +8,15 @@
 .tg .tag{text-transform:uppercase}
 .tg .bar,.tg .group,.tg .row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .tg .bar{justify-content:space-between;margin:10px 0}
-.tg #welcome:not([hidden]){padding:14px 16px;border:1px solid var(--line);border-radius:12px;margin:12px 0;background:color-mix(in srgb,var(--a) 5%,transparent)}
-.tg #welcome h2,.tg #welcome p{margin:0 0 8px}
+.tg #welcome:not([hidden]){margin:18px 0 0;padding:clamp(18px,4cqw,44px);border:1px solid var(--line);border-radius:16px;background:radial-gradient(ellipse at top left,color-mix(in srgb,var(--a) 11%,transparent),transparent 75%)}
+.tg #welcome h2{margin:7px 0 12px;font:750 clamp(26px,4.6cqw,46px)/1.1 system-ui;letter-spacing:-.04em}
+.tg #welcome .tag{color:var(--a);letter-spacing:.12em}
+.tg #welcome p{margin:0 0 20px;max-width:62ch;color:var(--dim);font-size:15px}
+.tg #welcome button{padding:10px 14px}
+.tg #welcome .row{margin-bottom:12px}
+.tg #body[inert] > :not(#stage){display:none}
+.tg #body[inert] #stage{margin-top:12px;pointer-events:none}
+@container (max-width:450px){.tg #welcome button{width:100%}}
 .tg #meaning{display:block;margin:2px 0 10px}
 .tg #moments{border-left:2px solid var(--a);padding-left:10px;margin:10px 0;overflow-wrap:anywhere}
 .tg #moments b{color:var(--a)}
@@ -215,10 +222,10 @@ function cityStore(storage, connection, profile, active) {
   }
   return {
     introduced() {
-      try { return active() && storage.get('intro.' + key, false) === true } catch { return false }
+      try { return active() && storage.get('welcome.v2.' + key, false) === true } catch { return false }
     },
     introduce() {
-      try { if (active()) storage.set('intro.' + key, true) } catch { /* Optional preference. */ }
+      try { if (active()) storage.set('welcome.v2.' + key, true) } catch { /* Optional preference. */ }
     },
     load() { try { return read() } catch { return new Map() } },
     save(model, city) {
@@ -647,8 +654,15 @@ const styles = `
 .tg .tag{text-transform:uppercase}
 .tg .bar,.tg .group,.tg .row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .tg .bar{justify-content:space-between;margin:10px 0}
-.tg #welcome:not([hidden]){padding:14px 16px;border:1px solid var(--line);border-radius:12px;margin:12px 0;background:color-mix(in srgb,var(--a) 5%,transparent)}
-.tg #welcome h2,.tg #welcome p{margin:0 0 8px}
+.tg #welcome:not([hidden]){margin:18px 0 0;padding:clamp(18px,4cqw,44px);border:1px solid var(--line);border-radius:16px;background:radial-gradient(ellipse at top left,color-mix(in srgb,var(--a) 11%,transparent),transparent 75%)}
+.tg #welcome h2{margin:7px 0 12px;font:750 clamp(26px,4.6cqw,46px)/1.1 system-ui;letter-spacing:-.04em}
+.tg #welcome .tag{color:var(--a);letter-spacing:.12em}
+.tg #welcome p{margin:0 0 20px;max-width:62ch;color:var(--dim);font-size:15px}
+.tg #welcome button{padding:10px 14px}
+.tg #welcome .row{margin-bottom:12px}
+.tg #body[inert] > :not(#stage){display:none}
+.tg #body[inert] #stage{margin-top:12px;pointer-events:none}
+@container (max-width:450px){.tg #welcome button{width:100%}}
 .tg #meaning{display:block;margin:2px 0 10px}
 .tg #moments{border-left:2px solid var(--a);padding-left:10px;margin:10px 0;overflow-wrap:anywhere}
 .tg #moments b{color:var(--a)}
@@ -906,7 +920,13 @@ function mount(root, offline = false, store = null) {
   const buttons = (name, values, selected) =>
     `<div class="group" role="group" aria-label="${name}">${values.map((v) => btn(name, v, v === selected)).join('')}</div>`
   root.innerHTML = `<style>${styles}</style><main class="tg"><div class="bar"><div class="row"><h1><span>⬡</span> TOKEN GRID</h1><small class="tag badge" id="status"></small></div><div class="row" id="actions"></div></div><div id="banner"></div>
- <section id="welcome" hidden><h2>Welcome to Token Grid</h2><p>Each tower is a model family. Height shows usage; the layers are models. Select a tower to see who climbed to the top.</p><div class="row"><button class="main" data-key="start">Play your history</button><button data-key="demo">Explore a demo</button><button data-key="skip">Show my city</button></div></section>
+ <section id="welcome" hidden aria-labelledby="intro-title">
+  <small class="tag">Your AI usage, as a living city</small>
+  <h2 id="intro-title">Welcome to Token Grid</h2>
+  <p>Each tower is a model family. Height shows usage. The layers are individual models. Play your history to see them change rank, then select a tower to explore it.</p>
+  <div class="row"><button class="main" data-key="start">Play your history</button><button data-key="tour">Explore a demo</button><button data-key="skip">Show my city</button></div>
+  <small>Replay this introduction anytime with Welcome. No extra model calls.</small>
+ </section>
  <dialog id="share" aria-labelledby="share-title"><h2 id="share-title">Save a postcard</h2><small>Lab mix is visible. Model names and profile are omitted. Nothing is posted.</small>
  <label>Format <select id="format"><option>Skyline</option><option>Wrapped</option></select></label>
  <label><input type="checkbox" id="amounts"> Include counts instead of shares</label><small>Skyline includes Echo when active. Wrapped shows the current frame only.</small><div class="bar"><button data-key="back">Cancel</button><button class="main" data-key="download">Download SVG</button></div></dialog><small role="status" id="feedback"></small>
@@ -994,8 +1014,13 @@ function mount(root, offline = false, store = null) {
       focusText = oldFocus?.textContent
     $('#status').textContent = s.demo ? 'Fictional demo' : status
     $('#body').hidden = !ok
-    $('#welcome').hidden = !welcome || !ok || s.demo
-    $('#actions').innerHTML =
+    // Limit onboarding to this surface, not a modal over unrelated Desktop panes.
+    const introducing = welcome && !s.demo && !!live
+    $('#welcome').hidden = !introducing
+    $('#welcome [data-key=start]').disabled = !ok
+    $('#body').inert = introducing
+    $('#actions').innerHTML = introducing ? '' :
+      (!s.demo && live ? btn('welcome', 'Welcome') : '') +
       (offline ? '' : btn('demo', s.demo ? 'Profile' : 'Demo', s.demo)) +
       (ok
         ? btn('still', s.still ? 'Motion off' : 'Motion', !s.still) +
@@ -1003,7 +1028,7 @@ function mount(root, offline = false, store = null) {
         : '')
     $('#banner').innerHTML = ok
       ? ''
-      : `<div class="banner">${emptyState(live, status)}${btn('demo', 'Explore demo')}</div>`
+      : `<div class="banner">${emptyState(live, status)}${introducing ? '' : btn('demo', 'Explore demo')}</div>`
     if (!ok) {
       dismiss()
       frame = null
@@ -1161,16 +1186,23 @@ function mount(root, offline = false, store = null) {
     if (key === 'cancel') return dismiss()
     if (key === 'save') return applyChoice()
     if (b.dataset.filter) return focusCity(b.dataset.filter)
-    if (welcome && !s.demo && (key === 'skip' || key === 'start' || key === 'demo' || key === 'play')) {
+    if (key === 'welcome') {
+      stop()
+      welcome = true
+      render()
+      $('#welcome button:not(:disabled)')?.focus({preventScroll:true})
+      return
+    }
+    // An ordinary Play or Demo click must never acknowledge the introduction.
+    if (b.closest('#welcome') && !$('#welcome').hidden && ['start', 'tour', 'skip'].includes(key)) {
       welcome = false
       store?.introduce?.()
     }
     if (key === 'start') {
       reset()
-      s.playing = true
-      s.step = 1
+      Object.assign(s, { view: 'By Lab', filter: '', period: 'All', mode: 'Cumulative', echo: false, playing: true, step: 1 })
     }
-    if (key === 'demo') {
+    if (key === 'demo' || key === 'tour') {
       reset()
       s.demo = !s.demo
       s.overrides = s.demo ? sandbox : saved

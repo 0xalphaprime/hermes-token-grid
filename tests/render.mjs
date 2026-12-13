@@ -186,6 +186,8 @@ for (const [i, rank] of [0, 3, 3, 2, 1].entries()) {
 assert.equal(timeline(raceData, { ...raceState, step: 2, lens: 3 }).groups[0].parts[0].name, 'claude-iris')
 assert.equal(shortModel('claude-opus-5-5'), 'Opus 5.5')
 assert.equal(shortModel('claude-fable-5-2'), 'Fable 5.2')
+// Older releases could mark the guide as seen before it appeared.
+memory.set('intro.cities.v1.' + JSON.stringify(['x','a']), true)
 assert.equal(home.introduced(), false)
 home.introduce()
 assert.equal(peer.introduced(), true)

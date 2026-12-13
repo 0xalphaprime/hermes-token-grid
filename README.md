@@ -45,7 +45,7 @@ hermes plugins enable token-grid
 hermes plugins doctor token-grid --ci
 ```
 
-In Desktop, open **Plugins → Installed**, enable the Desktop contribution and open **Token Grid** from the sidebar or command palette. Choose **Play your history**, **Explore a demo** or **Show my city** when data is available. Select **Profile** to exit the built-in demo.
+In Desktop, open **Plugins → Installed**, enable the Desktop contribution and open **Token Grid** from the sidebar or command palette. The welcome panel opens when your profile connects, even if your history is empty. Choose **Play your history** (requires recorded activity), **Explore a demo** or **Show my city**. Select **Profile** to exit the built-in demo. Use **Welcome** in the profile toolbar to reopen the introduction without resetting any city choices.
 
 ### Troubleshooting and removal
 
