@@ -1,0 +1,35 @@
+name: Token Grid checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: NousResearch/hermes-agent
+          ref: 750c82d8c6ea29fe0d431cd71d4baef86692eb64 # v1.0.2
+          path: .hermes-test
+          persist-credentials: false
+          sparse-checkout: hermes_constants.py
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - run: python -m pip install fastapi==0.133.1 starlette==1.9.0 httpx2==2.15.1
+      - run: PYTHONPATH="$PWD/.hermes-test" python -m unittest discover -s tests -v
+      - run: node --check desktop/plugin.js
+      - run: |
+          for zone in America/New_York Europe/Berlin Asia/Kolkata Pacific/Auckland UTC; do
+            TZ="$zone" python tests/check.py
+          done
+          TZ=America/New_York python tests/check.py city.html
+          cmp city.html docs/index.html

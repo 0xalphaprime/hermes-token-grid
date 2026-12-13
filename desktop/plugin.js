@@ -9,21 +9,65 @@ import {
 import { createElement, useRef, useLayoutEffect, useState } from 'react'
 
 // Renderer shared by the plugin and the standalone fictional city.
+// A display family, not a claim about where inference ran. Check open variants first.
+const LOCAL = 'Local & Open'
 const labs = [
-  ['Local', '#f26398', /^local[.: -]/i],
+  [
+    LOCAL,
+    '#f26398',
+    /^(?:(?:local|ollama)(?:$|[.: _-])|(?:gpt-oss|gemma|qwen|nemotron|nvidia|llama|meta-llama|deepseek|glm|mi[ns]tral|mixtral|codestral|devstral)(?:$|[\d.: _-])|phi-\d)|:\d+(?:\.\d+)?b(?:$|[-_.:])/i,
+  ],
   ['Anthropic', '#9795ff', /^claude/i],
   ['OpenAI', '#65edf2', /^(gpt|chatgpt|codex|o[134](?:-|$))/i],
   ['xAI', '#ffc05b', /^grok/i],
-  ['Google', '#54f2af', /^(gemini|gemma)/i],
-  ['Mistral', '#ff977c', /^(mi[ns]tral|mixtral|codestral|devstral)/i],
-  ['DeepSeek', '#65a3ff', /^deepseek/i],
-  ['Qwen', '#cf9fff', /^qwen/i],
-  ['Meta', '#7bf59f', /^llama/i],
-  ['NVIDIA', '#cded79', /^(nemotron|nvidia)/i],
-  ['Z.ai', '#fa92da', /^glm/i],
+  ['Google', '#54f2af', /^gemini/i],
+  ['Collective', '#ff8040', /^(?:collective|ensemble)(?:$|[.: _-])/i],
   ['Other', '#aac0d8', /.*/],
 ]
-const labOf = (name) => labs.find((l) => l[2].test(name))[0]
+const labOf = (name, overrides) => overrides?.get(name) ?? labs.find((l) => l[2].test(name))[0]
+const validCity = (city) => labs.some(([name]) => name === city)
+// Share updates between the main page and compact pane, never between profiles or demos.
+const cityListeners = new Set()
+function cityStore(storage, connection, profile, active) {
+  const key = 'cities.v1.' + JSON.stringify([connection, profile])
+  function read() {
+    if (!active() || !storage) throw Error('Unavailable')
+    const entries = storage.get(key, [])
+    if (!Array.isArray(entries) || !entries.every(e => Array.isArray(e) && e.length === 2 &&
+        typeof e[0] === 'string' && e[0].length <= 96 && validCity(e[1]))) throw Error('Invalid cities')
+    return new Map(entries)
+  }
+  return {
+    introduced() {
+      try { return active() && storage.get('intro.' + key, false) === true } catch { return false }
+    },
+    introduce() {
+      try { if (active()) storage.set('intro.' + key, true) } catch { /* Optional preference. */ }
+    },
+    load() { try { return read() } catch { return new Map() } },
+    save(model, city) {
+      if (!model || model.length > 96 || (city !== '' && !validCity(city))) return false
+      let next
+      try {
+        next = read()
+        if (city) next.set(model, city)
+        else next.delete(model)
+        const entries = [...next]
+        storage.set(key, entries)
+        // SDK storage is best effort. An unavailable read must not look like a successful reset.
+        const saved = storage.get(key, null)
+        if (!active() || JSON.stringify(saved) !== JSON.stringify(entries)) return false
+      } catch { return false }
+      for (const listener of cityListeners) listener(key, next)
+      return true
+    },
+    subscribe(fn) {
+      const listener = (scope, next) => { if (scope === key && active()) fn(next) }
+      cityListeners.add(listener)
+      return () => cityListeners.delete(listener)
+    },
+  }
+}
 const ink = (name) => labs.find((l) => l[0] === name)?.[1] || '#6cedee'
 const fmt = (n) =>
   Intl.NumberFormat('en', { notation: 'compact', maximumSignificantDigits: 3 }).format(n)
@@ -81,14 +125,17 @@ function demoData() {
           t,
         ])
       }
-      add('local-orbit', d < 105 ? 10 : 0, 1.5)
-      add('claude-sable', d < 93 ? 26 : 3, 6)
+      add('local-orbit', d < 36 ? 10 : 0, 1.5)
+      if (d >= 36 && d < 70) add('qwen-bloom', 10, 1.5)
+      if (d >= 70 && d < 105) add('nemotron-spark', 10, 1.5)
+      add(d < 20 ? 'claude-sable' : d < 51 ? 'claude-sable-2' : 'claude-sable-3', d < 93 ? 26 : 3, 6)
       if (d >= 66) add('claude-iris', d < 114 ? 32 : 18, 4)
       if (d > 18) add('gpt-dawn', d < 74 ? 12 : 5, 9)
       if (d > 82) add('gpt-zenith', d > 110 ? 55 : 28, 14)
       if (d < 87) add('grok-sun', d < 45 ? 34 : 7, 3)
       if (d > 93) add('grok-ember', 6, 2)
       if (d > 100) add('gemini-tide', d > 115 ? 44 : 15, 4)
+      if (d > 90) add('ensemble-orbit', 6, 3)
     }
   return { now, rows, skipped: 0, demo: true }
 }
@@ -124,7 +171,7 @@ function timeline(data, s) {
     requests = 0
   for (const r of data.rows) {
     const [time, name] = r,
-      lab = labOf(name),
+      lab = labOf(name, s.overrides),
       v = measure(r, s.lens)
     if (time >= until || (s.filter && s.filter !== lab)) continue
     if (time >= prior && time < start && v) add(previous, name, v)
@@ -154,7 +201,7 @@ function timeline(data, s) {
     .filter(([name]) => seen.has(name))
     .map(([name, color]) => {
       const models = [...new Set([...current.keys(), ...(echo ? previous.keys() : [])])]
-        .filter((m) => labOf(m) === name)
+        .filter((m) => labOf(m, s.overrides) === name)
         .sort((a, b) => debut.get(a) - debut.get(b) || a.localeCompare(b))
       const parts = models.map((m, i) => ({
         name: m,
@@ -164,6 +211,8 @@ function timeline(data, s) {
         old: echo ? previous.get(m) || 0 : 0,
         tint: 0.47 + (0.51 * (i + 1)) / models.length,
       }))
+      // Rank inside this lab only. Stable ties keep the earlier debut first.
+      parts.sort((a, b) => b.n - a.n)
       return {
         name,
         color,
@@ -214,7 +263,11 @@ function backdrop(w, h, y) {
     svg += `<path d="M0 ${y + (h - y) * (j / 12) ** 1.7}H${w}" stroke="#626b9a" opacity=".21"/>`
   return svg
 }
-function tower(g, x, base, width, height, max, small, share, privateMode) {
+function shortModel(name) {
+  return name.replace(/^claude-(opus|sonnet|haiku|fable)-(\d+)(?:[-.](\d{1,2})(?=-|$))?/i,
+    (_, family, major, minor) => family[0].toUpperCase() + family.slice(1) + ' ' + major + (minor ? '.' + minor : ''))
+}
+function tower(g, x, base, width, height, max, small, share, privateMode, place = 0) {
   const w = width,
     z = w * 0.3,
     c = g.color,
@@ -222,21 +275,23 @@ function tower(g, x, base, width, height, max, small, share, privateMode) {
     top = base - g.n * scale
   let svg = `<g><polygon points="${diamond(x, base + 5, w * 1.32, z * 1.45)}" stroke="${c}" fill="${c}" fill-opacity=".09" opacity=".64"/><polygon points="${diamond(x, base, w + 4, z + 2)}" fill="#121329" stroke="${c}"/>`
   let y = base
-  for (const p of g.parts || [g]) {
+  // Lab bands are drawn from the foundation up. The leader belongs at the roof.
+  const layers = privateMode ? [g] : g.parts && g.lab ? g.parts.slice().reverse() : g.parts || [g]
+  for (const p of layers) {
     if (!p.n) continue
     const b = y
     y -= p.n * scale
     const pts = `${x - w},${y} ${x},${y + z} ${x + w},${y} ${x + w},${b} ${x},${b + z} ${x - w},${b}`
-    svg += `<g>${privateMode ? '' : `<title>${esc(p.name)} · ${exact(p.n)}</title>`}<polygon points="${pts}" fill="${p.color}"/><polygon points="${pts}" fill="#050621" opacity="${1 - (p.tint || 1)}"/><polygon points="${x},${y + z} ${x + w},${y} ${x + w},${b} ${x},${b + z}" fill="#08102a" opacity=".28"/><polygon points="${pts}" fill="url(#stripe)"/><path d="M${x - w} ${y}l${w} ${z} ${w} ${-z}" fill="none" stroke="#fff" opacity=".55"/>`
-    if (!small && !privateMode && g.parts?.length > 1 && b - y > 27 && w > 36) {
-      const id = p.name.replace(/^(claude-|gpt-|gemini-|grok-)/i, '')
-      svg += text(
-        x - w * 0.48,
-        (y + b + z) / 2 + 3,
-        id.slice(0, Math.floor(w / 5.8)),
-        p.tint < 0.73 ? 'white' : '#050922',
-        9,
-      )
+    const band = !privateMode && g.parts && g.lab
+      ? ` data-band="${esc(p.name)}" data-y="${b}" data-base="${base}" data-rank="${g.parts.indexOf(p) + 1}"`
+      : ''
+    svg += `<g${band}>${privateMode ? '' : `<title>${esc(p.name)} · ${exact(p.n)}</title>`}<polygon points="${pts}" fill="${p.color}"/><polygon points="${pts}" fill="#050621" opacity="${1 - (p.tint || 1)}"/><polygon points="${x},${y + z} ${x + w},${y} ${x + w},${b} ${x},${b + z}" fill="#08102a" opacity=".28"/><polygon points="${pts}" fill="url(#stripe)"/><path d="M${x - w} ${y}l${w} ${z} ${w} ${-z}" fill="none" stroke="#fff" opacity=".55"/>`
+    if (band && g.parts.length > 1 && b - y > 25 && w >= 28) {
+      const id = shortModel(p.name).replace(/^(claude-|gpt-|gemini-|grok-)/i, '')
+      const limit = Math.floor((2 * w - 6) / 6.1)
+      const label = id.length <= limit ? id : id.slice(0, limit - 1) + '…'
+      const cy = (y + b) / 2 + z * 0.62
+      svg += text(x, cy + 3, label, '#ecf6ff', 10)
     }
     svg += '</g>'
   }
@@ -247,13 +302,16 @@ function tower(g, x, base, width, height, max, small, share, privateMode) {
     svg += `<g fill="none" stroke="${c}" stroke-dasharray="4 4"><polygon points="${diamond(x, o, w + 4, z + 2)}"/><path d="M${x - w - 4} ${base}V${o}M${x + w + 4} ${base}V${o}"/></g>`
   }
   const label = base - Math.max(g.n, g.old) * scale - z - 36
+  const name = place ? shortModel(g.name).replace(/^claude-/i, '') : g.name
   svg += `<path d="M${x} ${top - z}V${label + 20}" stroke="${c}" opacity=".6"/><circle cx="${x}" cy="${label + 20}" r="2" fill="${c}"/>`
   return (
     svg +
     text(
       x,
       label - 4,
-      g.name.length > (small ? 11 : 15) ? g.name.slice(0, small ? 10 : 13) + '…' : g.name,
+      name !== LOCAL && name.length > (small ? 11 : 15)
+        ? name.slice(0, small ? 10 : 13) + '…'
+        : name,
       c,
       small ? 12 : 14,
       700,
@@ -261,7 +319,7 @@ function tower(g, x, base, width, height, max, small, share, privateMode) {
     text(
       x,
       label + 11,
-      g.n ? (privateMode ? share : fmt(g.n)) : g.old ? 'Previous' : 'Faded',
+      g.n ? (privateMode ? share : (place ? '#' + place + ' · ' : '') + fmt(g.n)) : g.old ? 'Previous' : 'Faded',
       '#ecf6ff',
       small ? 11 : 12,
     ) +
@@ -269,8 +327,12 @@ function tower(g, x, base, width, height, max, small, share, privateMode) {
   )
 }
 function skyline(f, s, width, card = false) {
+  const focused = !card && s.view === 'By Model' && !!s.filter
   const small = width < 640,
-    w = small ? Math.max(294, width) : Math.max(730, Math.min(width, 1170)),
+    slot = small ? 103 : 121,
+    visibleWidth = small ? Math.max(294, width) : Math.max(730, Math.min(width, 1170)),
+    // Preserve every spire inside a city; overflow scrolls instead of becoming Rest.
+    w = focused ? Math.max(visibleWidth, (f.groups[0]?.parts.length || 0) * slot) : visibleWidth,
     h = small ? 356 : 486
   const mid = w / 2,
     core = h - 57,
@@ -291,9 +353,16 @@ function skyline(f, s, width, card = false) {
         parts: f.groups,
       },
     ]
-  const capacity = card ? 6 : Math.max(2, Math.floor(w / (small ? 103 : 121)))
+  const capacity = card ? labs.length : Math.max(2, Math.floor(w / slot))
   if (entries.length > capacity) {
-    const sorted = entries.slice().sort((a, b) => b.n - a.n),
+    const sorted = entries.slice().sort((a, b) => {
+        // Keep the local city reachable even when much larger cloud labs dominate.
+        if (mode === 'By Lab' && (a.name === LOCAL || b.name === LOCAL)) {
+          const pin = (g) => Number(g.name === LOCAL && (g.n > 0 || g.old > 0))
+          return pin(b) - pin(a) || b.n - a.n
+        }
+        return b.n - a.n
+      }),
       tail = sorted.slice(capacity - 1)
     entries = [
       ...sorted.slice(0, capacity - 1),
@@ -320,6 +389,15 @@ function skyline(f, s, width, card = false) {
       g.n,
       s.pulse?.has(g.lab) || (mode === 'Hermes Direct' && s.pulse?.size),
     )
+    const drill = !card && mode === 'By Lab' && g.parts?.length && !s.filter
+    if (drill) {
+      front += `<g data-city="${esc(g.lab)}" role="button" tabindex="0" aria-label="Explore ${esc(g.lab)} models"><rect x="${x - gap * 0.47}" y="${base - (g.n * height) / max - 68}" width="${gap * 0.94}" height="${(g.n * height) / max + 88}" fill="transparent"/>`
+    }
+    const assign = mode === 'By Model' && !!g.lab && !card
+    if (assign) {
+      const rank = focused && g.n ? ` data-spire="${esc(g.name)}" data-x="${x}" data-rank="${i + 1}"` : ''
+      front += `<g data-assign="${esc(g.name)}" tabindex="0" role="button" aria-label="Choose city for ${esc(g.name)}"${rank}><rect x="${x-gap*.47}" y="${base - g.n * height / max - 65}" width="${gap*.94}" height="${g.n * height / max + 88}" fill="transparent"/>`
+    }
     front += tower(
       g,
       x,
@@ -330,15 +408,17 @@ function skyline(f, s, width, card = false) {
       small,
       card && !shareOnly ? fmt(g.n) : pct(g.n, f.total),
       card,
+      focused ? i + 1 : 0,
     )
+    if (drill || assign) front += '</g>'
   })
   const total = shareOnly ? (f.total ? '100%' : '0%') : fmt(f.total)
   const caption = card
-    ? `${s.demo ? 'DEMO · ' : ''}TOKEN GRID / HERMES · ${metrics[s.lens].toUpperCase()} · ${s.period}${f.step !== f.frames ? ' REPLAY' : ''}`
+    ? `${s.demo ? 'DEMO · ' : ''}TOKEN GRID / HERMES · ${metrics[s.lens].toUpperCase()} · ${s.period}${s.mode === 'Rise & Fade' ? ' · FADING' : ''}${s.filter ? ' · LAB' : ''}${f.step !== f.frames ? ' REPLAY' : ''}`
     : ''
-  return `<svg xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Token Grid • ${total} • ${mode}" viewBox="0 0 ${w} ${h}" width="100%" style="display:block">${backdrop(w, h, Math.round(base * 0.69))}${back}${front}${pipe(`M6 ${h - 21}H${mid - (small ? 74 : 102)}L${mid} ${core}`, '#6cedee', f.total > 0, s.pulse?.size)}
+  return `<svg xmlns="http://www.w3.org/2000/svg" role="${!card && (mode === 'By Lab' || mode === 'By Model') ? 'group' : 'img'}" aria-label="Token Grid • ${total} • ${mode}" viewBox="0 0 ${w} ${h}" width="100%" style="display:block${w > visibleWidth ? `;min-width:${w}px` : ''}">${backdrop(w, h, Math.round(base * 0.69))}${back}${front}${pipe(`M6 ${h - 21}H${mid - (small ? 74 : 102)}L${mid} ${core}`, '#6cedee', f.total > 0, s.pulse?.size)}
  <polygon points="${hex(mid, core, small ? 57 : 76, 19)}" fill="#080c21" stroke="#6cedee" stroke-width="2"/><polygon points="${hex(mid, core, small ? 52 : 70, 15)}" fill="#10263b" stroke="#326275"/>${text(mid, core - 2, 'HERMES CORE', '#b7fbff', 10)}${text(mid, core + 11, total, '#6cedee', 12)}
- ${!f.total ? text(mid, base - 90, 'No activity in this frame', '#b6cee9', 13) : ''}${card ? text(w * 0.75, h - 17, caption, '#cee6fb', 13) : !small ? text(w * 0.79, h - 19, 'TOKEN GRID   /   ' + metrics[s.lens].toUpperCase(), '#8498ba', 10) : ''}</svg>`
+ ${!f.total ? text(mid, base - 90, 'No recorded activity in this frame', '#b6cee9', 13) : ''}${card ? text(w * 0.71, h - 17, caption, '#cee6fb', 11) : !small ? text(w * 0.79, h - 19, 'TOKEN GRID   /   ' + metrics[s.lens].toUpperCase(), '#8498ba', 10) : ''}</svg>`
 }
 // One band per lab (or per model when a lab is selected). Do not paint future bins.
 function river(f, s, big = false) {
@@ -382,7 +462,7 @@ function river(f, s, big = false) {
   return `<svg class="river" aria-label="Select time on chart" viewBox="0 0 1000 ${h}" width="100%" height="${big ? 260 : 88}" preserveAspectRatio="none"><path d="M0 ${h / 2}H1000" stroke="#333a59"/>${paths}<path d="M${f.step * dx - 1} 0V${h}" stroke="#fff" stroke-width="2"/></svg>`
 }
 const styles = `
-.tg{--a:var(--portal-text-brand,var(--theme-primary,#6cedee));--line:var(--ui-stroke-secondary,#303453);--dim:var(--ui-text-secondary,#a8b4d2);color:var(--ui-text-primary,#eff2ff);font:14px/1.5 system-ui,sans-serif;max-width:1260px;margin:auto;padding:18px;box-sizing:border-box;container-type:inline-size;font-variant-numeric:tabular-nums}
+.tg{background:var(--ui-background,var(--background,#090a1f));--a:var(--portal-text-brand,var(--theme-primary,#6cedee));--line:var(--ui-stroke-secondary,#303453);--dim:var(--ui-text-secondary,#a8b4d2);color:var(--ui-text-primary,#eff2ff);font:14px/1.5 system-ui,sans-serif;max-width:1260px;margin:auto;padding:18px;box-sizing:border-box;container-type:inline-size;font-variant-numeric:tabular-nums}
 
 .tg *{box-sizing:border-box}
 .tg h1{font:750 22px system-ui;letter-spacing:.035em;margin:0}
@@ -391,6 +471,22 @@ const styles = `
 .tg .tag{text-transform:uppercase}
 .tg .bar,.tg .group,.tg .row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .tg .bar{justify-content:space-between;margin:10px 0}
+.tg #welcome:not([hidden]){padding:14px 16px;border:1px solid var(--line);border-radius:12px;margin:12px 0;background:color-mix(in srgb,var(--a) 5%,transparent)}
+.tg #welcome h2,.tg #welcome p{margin:0 0 8px}
+.tg #meaning{display:block;margin:2px 0 10px}
+.tg #moments{border-left:2px solid var(--a);padding-left:10px;margin:10px 0;overflow-wrap:anywhere}
+.tg #moments b{color:var(--a)}
+.tg .pins{height:12px;position:relative;margin:0 7px 6px}
+.tg .pins i{position:absolute;top:4px;width:5px;height:5px;border-radius:50%;background:var(--a);transform:translateX(-50%)}
+.tg .rail{flex:1;min-width:94px}
+.tg .rail input{width:100%;margin:0}
+.tg .pin-list{max-height:180px;overflow:auto}
+.tg .pin-list button{display:block;width:100%;text-align:left;margin:4px 0;overflow-wrap:anywhere}
+.tg #share{border:1px solid var(--line);background:var(--ui-background,var(--background,#101328));color:var(--ui-text-primary,#eff2ff);width:min(430px,95%);border-radius:14px}
+.tg #share::backdrop{background:#050619bb}
+.tg #share h2{margin:0 0 8px}
+.tg #share label{display:block;margin:12px 0}
+.tg #share select{margin-left:10px}
 .tg .group{gap:2px;border:1px solid var(--line);border-radius:8px;padding:3px}
 .tg button,.tg select,.tg summary{cursor:pointer;font:600 12px/1.4 ui-monospace,monospace;letter-spacing:.01em;color:inherit}
 .tg button,.tg select{background:transparent;border:1px solid var(--line);padding:6px 11px;border-radius:5px}
@@ -401,7 +497,21 @@ const styles = `
 .tg button.play{background:#9996ff;color:#080b27}
 .tg :focus-visible{outline:2px solid var(--a);outline-offset:2px}
 .tg button:disabled{opacity:.4;cursor:default}
-.tg .stage{border:1px solid var(--line);border-radius:14px;overflow:hidden;background:#06071a;color:#e7efff}
+.tg [data-city],.tg [data-assign]{cursor:pointer}
+.tg .rank button.name{display:block;width:100%;text-align:left;font:inherit;color:inherit;padding:3px 0;border:0}
+.tg .rank .assigned:after{content:' ◆';color:var(--c)}
+.tg .rank .choose:after{content:' ↗';color:var(--c)}
+.tg .rank button.name:hover{color:var(--c);text-decoration:underline}
+.tg #pick{width:min(365px,92vw);border-radius:14px;border:1px solid #49537e;background:#10132b;color:#f4f6ff;padding:20px;overflow-wrap:anywhere}
+.tg #pick::backdrop{background:#030514bb}
+.tg #pick select{width:100%;padding:10px;margin:8px 0;border-color:#5b668e;background:#111736}
+.tg #pick h2{font:700 18px ui-monospace,monospace;margin:0 0 10px}
+.tg #pick p{font-size:13px;color:#d1d9ef}
+.tg #pick .bar{justify-content:flex-end;margin-bottom:0}
+.tg #pick [role=alert]{color:#ffad97}
+.tg #feedback:not(:empty){display:block;padding:6px 0;color:var(--a)}
+.tg [data-city]:hover > rect,.tg [data-city]:focus-visible > rect{fill:#989bff12}
+.tg .stage{border:1px solid var(--line);border-radius:14px;overflow-x:auto;overflow-y:hidden;background:#06071a;color:#e7efff}
 .tg .tag.on,.tg .num{color:var(--a)}
 .tg .track{flex:1;min-width:90px;accent-color:var(--a);cursor:pointer}
 .tg .river{background:#0c0f29;display:block;cursor:crosshair;border-radius:5px}
@@ -412,9 +522,22 @@ const styles = `
 .tg .cards article{border-left:3px solid var(--c)}
 .tg .cards button{color:var(--c);padding:3px 5px}
 .tg .cards .bar{margin:0 0 6px}
-.tg .line{display:flex;gap:12px;justify-content:space-between;font:12px/1.85 ui-monospace,monospace}
-.tg .line span:first-child{overflow-wrap:anywhere}
-.tg .line span:last-child{white-space:nowrap}
+.tg .ranks{position:relative;overflow:hidden;list-style:none;padding:0;margin:4px 0 0}
+.tg .rank{display:grid;grid-template-columns:30px minmax(0,1fr) auto;align-items:center;gap:5px;position:relative;height:29px;font:12px ui-monospace,monospace}
+.tg .rank b{color:var(--c)}
+.tg .rank .name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tg .rank:first-child .name{font-weight:700}
+.tg .rank i{position:absolute;left:0;bottom:0;height:2px;background:var(--c)}
+.tg #race:not(:empty){margin:8px 0}
+.tg #race article{border-left:3px solid var(--c);padding:6px 12px}
+.tg #race .bar{margin:0 0 4px}
+.tg #race button{color:var(--c)}
+.tg .climb{animation:tgclimb var(--duration) cubic-bezier(.24,.73,.22,1) both}
+.tg .enter{animation-name:tgenter}
+.tg [data-band].enter{transform-box:fill-box;transform-origin:bottom;animation-name:tgrise}
+@keyframes tgrise{from{transform:translateY(var(--dy)) scaleY(.02)}to{transform:translateY(0) scaleY(1)}}
+@keyframes tgclimb{from{transform:translate(var(--dx),var(--dy))}to{transform:translate(0,0)}}
+@keyframes tgenter{from{opacity:.28;transform:translate(var(--dx),var(--dy))}to{opacity:1;transform:translate(0,0)}}
 .tg .band{height:6px;display:flex;gap:1px;overflow:hidden;margin:10px 0}
 .tg .note{border-top:1px solid var(--line);padding-top:10px}
 .tg .flow{animation:tgmove 2.2s linear infinite}
@@ -446,24 +569,109 @@ const styles = `
 }
 
 `
+// Milestones use only bins already reached, never the unplayed model roster.
+function milestones(f, s) {
+  const totals = new Map(), seen = new Set(), points = []
+  let leader = '', crossed = false
+  const span = f.hour ? 4 : 7
+  for (let i = 0; i < f.step; i++) {
+    const notes = []
+    if (s.mode === 'Rise & Fade' && i >= span) {
+      for (const [name, n] of f.bins[i - span]) {
+        const left = totals.get(name) - n
+        if (left) totals.set(name, left)
+        else totals.delete(name)
+      }
+    }
+    for (const [name, n] of f.bins[i]) {
+      if (!seen.has(name)) notes.push(`${name} enters this period`)
+      seen.add(name)
+      totals.set(name, (totals.get(name) || 0) + n)
+    }
+    let top = '', best = 0
+    for (const [name, n] of totals) {
+      if (n > best) { top = name; best = n }
+      else if (n === best) top = ''
+    }
+    if (!best) leader = ''
+    if (top && leader && top !== leader) notes.unshift(`${top} takes the lead from ${leader}`)
+    if (top) leader = top
+    if (!s.filter && !crossed && best && (totals.get(LOCAL) || 0) >= sum([...totals.values()]) / 10) {
+      notes.push(`${LOCAL} reaches at least 10%`)
+      crossed = true
+    }
+    if (notes.length) points.push({ step: i + 1, note: notes.join(' · ') })
+  }
+  return points
+}
+function postcard(f, s) {
+  if (!s.wrapped) return skyline(f, { ...s, pulse: null }, 1100, true)
+  const ranked = f.groups.filter(g => g.n).sort((a,b) => b.n - a.n)
+  const title = `${s.demo ? 'DEMO   /   ' : ''}${metrics[s.lens].toUpperCase()}   /   ${s.period}${f.step !== f.frames ? '   /   REPLAY' : ''}`
+  const bars = ranked.map(({name, n, color}, i) => {
+    const y = 340 + i * 84
+    return text(230, y, name, color, 25) + text(825, y, s.amounts ? fmt(n) : pct(n, f.total), '#eff2ff', 25) +
+      `<rect x="110" y="${y+18}" width="860" height="10" rx="5" fill="#292e50"/><rect x="110" y="${y+18}" width="${860*n/f.total}" height="10" rx="5" fill="${color}"/>`
+  }).join('')
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1080" viewBox="0 0 1080 1080">${backdrop(1080,1080,920)}${text(540,98,title,'#6cedee',22)}${text(540,196,s.amounts ? fmt(f.total) : 'My model mix','#f1f5ff',64)}${text(540,252,`${s.filter ? 'Single lab · ' : ''}${s.mode} · ${s.amounts ? 'Counts' : 'Shares'}`,'#acb5dc',22)}${bars || text(540,540,'No recorded activity','#ffffff',28)}${text(540,1012,'TOKEN GRID   /   HERMES','#6cedee',23)}</svg>`
+}
 function saveCard(f, s) {
-  const svg = skyline(f, { ...s, pulse: null }, 1100, true)
+  const svg = postcard(f, s)
   const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }))
   const a = document.createElement('a')
   a.href = url
-  a.download = 'token-grid.svg'
+  a.download = s.wrapped ? 'token-grid-wrapped.svg' : 'token-grid.svg'
   a.click()
   setTimeout(() => URL.revokeObjectURL(url), 30000)
+}
+function ranking(g, echo, overrides) {
+  if (!g.parts.length) return '<small>Faded · no activity</small>'
+  return `<ol class="ranks" aria-label="${esc(g.name)} model rankings">${g.parts.map((p, i) =>
+    `<li class="rank" data-model="${esc(p.name)}" data-rank="${i + 1}"><b>${p.n ? '#' + (i + 1) : '—'}</b><button type="button" class="name" data-assign="${esc(p.name)}" title="Choose city for ${esc(p.name)}" aria-label="Choose city for ${esc(p.name)}">${esc(shortModel(p.name))}<span aria-hidden="true" class="${overrides?.has(p.name) ? 'assigned' : 'choose'}"></span></button><span>${exact(p.n)}${echo ? ' / ' + exact(p.old) : ''}</span><i style="width:${100 * p.n / (g.n || 1)}%;opacity:${p.tint}"></i></li>`
+  ).join('')}</ol>`
+}
+// Only advance adjacent playback frames. A seek, profile change or lens switch snaps to data.
+function rankOrigins(root) {
+  const before = new Map()
+  for (const el of root.querySelectorAll('[data-rank]')) {
+    const d = el.dataset
+    if (d.band) before.set('band:' + d.band, [+d.rank, +d.y])
+    if (d.spire) before.set('spire:' + d.spire, [+d.rank, +d.x])
+    if (d.model) before.set('row:' + d.model, [+d.rank, el.offsetTop])
+  }
+  return before
+}
+function climb(root, before, duration) {
+  let changed = false
+  for (const el of root.querySelectorAll('[data-rank]')) {
+    const d = el.dataset
+    const key = d.band ? 'band:' + d.band : d.spire ? 'spire:' + d.spire : 'row:' + d.model
+    const old = before.get(key)
+    if (old && old[0] === +d.rank) continue
+    let dx = 0, dy = 0
+    if (d.band) dy = (old?.[1] ?? +d.base) - +d.y
+    else if (d.spire) {
+      if (old) dx = old[1] - +d.x
+      else dy = 30
+    } else dy = (old?.[1] ?? el.parentElement.offsetHeight) - el.offsetTop
+    el.style.setProperty('--dx', dx + 'px')
+    el.style.setProperty('--dy', dy + 'px')
+    el.style.setProperty('--duration', duration + 'ms')
+    el.classList.add('climb')
+    if (!old) el.classList.add('enter')
+    changed = true
+  }
+  return changed
 }
 function ledger(f, s) {
   return f.groups
     .map(
       (
         g,
-      ) => `<article style="--c:${g.color}"><div class="bar"><button data-filter="${g.name}" aria-label="Focus ${g.name}">${g.name} ${s.filter ? '×' : '↗'}</button><b title="${exact(g.n)}">${fmt(g.n)} · ${pct(g.n, f.total)}</b></div>
- ${f.echo ? `<small>Previous ${fmt(g.old)} · ${g.old ? ((g.n / g.old - 1) * 100).toFixed(1) + '%' : g.n ? 'New' : '—'}</small>` : ''}
+      ) => `<article style="--c:${g.color}"><div class="bar"><button data-filter="${esc(g.name)}" aria-label="Focus ${esc(g.name)}">${esc(g.name)} ${s.filter ? '×' : '↗'}</button><b title="${exact(g.n)}">${fmt(g.n)} · ${pct(g.n, f.total)}</b></div>
+ ${f.echo ? `<small>Now / previous · Previous ${fmt(g.old)} · ${g.old ? ((g.n / g.old - 1) * 100).toFixed(1) + '%' : g.n ? 'New' : '—'}</small>` : ''}
  <div class="band">${g.parts.map((p) => `<i style="flex:${p.n};background:${p.color};opacity:${p.tint}"></i>`).join('')}</div>
- ${g.parts.map((p) => `<div class="line"><span>${esc(p.name)}</span><span>${exact(p.n)}${f.echo ? ' / ' + exact(p.old) : ''}</span></div>`).join('') || '<small>Faded · no activity</small>'}</article>`,
+ ${ranking(g, f.echo, s.overrides)}</article>`,
     )
     .join('')
 }
@@ -472,10 +680,22 @@ function emptyState(live, status) {
     const n = Number(live.skipped)
     return `<h2>No valid usage to display</h2><p>${n} invalid ${n === 1 ? 'row' : 'rows'} omitted. Usage may be missing.</p>`
   }
-  if (live) return '<h2>No recorded usage yet</h2><p>Start a conversation or explore the fictional city.</p>'
+  if (live)
+    return '<h2>No recorded usage yet</h2><p>Start a conversation or explore the fictional city.</p>'
+  if (status === 'Version mismatch') return '<h2>Version mismatch</h2><p>Use the same Token Grid release on the host and Desktop, then reload plugins.</p>'
   return `<h2>${status === 'Connecting' ? 'Reading usage…' : 'Usage unavailable'}</h2><p>Check the active connection and that Token Grid is enabled for this profile.</p>`
 }
-function mount(root, offline = false) {
+function setPlaybackMode(s, mode) {
+  s.mode = mode
+  if (s.view === '30-Day Run' && mode === 'Rise & Fade') {
+    s.view = 'By Lab'
+    s.filter = ''
+  }
+}
+function mount(root, offline = false, store = null) {
+  let saved = store?.load() ?? new Map()
+  let welcome = !offline && !store?.introduced?.()
+  const sandbox = new Map()
   const $ = (sel) => root.querySelector(sel)
   const s = {
     view: 'By Lab',
@@ -490,7 +710,9 @@ function mount(root, offline = false) {
     era: 'Share',
     run: 'Daily',
     demo: offline,
+    overrides: offline ? sandbox : saved,
     amounts: false,
+    wrapped: false,
     still: false,
     pulse: null,
   }
@@ -507,9 +729,18 @@ function mount(root, offline = false) {
     `<button type="button" data-key="${name}" aria-pressed="${on}" ${attrs}>${label}</button>`
   const buttons = (name, values, selected) =>
     `<div class="group" role="group" aria-label="${name}">${values.map((v) => btn(name, v, v === selected)).join('')}</div>`
-  root.innerHTML = `<style>${styles}</style><main class="tg"><div class="bar"><div class="row"><h1><span>⬡</span> TOKEN GRID</h1><small class="tag badge" id="status"></small></div><div class="row" id="actions"></div></div><div id="banner"></div><section id="body"><div id="controls"></div><div id="stage" class="stage"></div>
- <div class="bar"><div class="row" id="transport"></div><input class="track" type="range" min="1" aria-label="Replay position"><small id="stamp"></small></div>
- <div id="stats" class="stats"></div><details open id="eras"><summary>Eras · select a point to replay</summary><div id="stream"></div></details><div id="legend"></div><div class="cards"></div><details><summary>How to read this city</summary><p>Traffic = input + cache reads + cache writes + output. Fresh excludes cache reads. Reasoning is not added again. These are counts, not charges. Labs are inferred from model names, not billing routes. Other includes unknowns. Local means an explicit local model label, not a verified server location.</p><p>Usage is placed at the last recorded time of each observed increment. Historical timing is approximate, especially for long sessions or when the page was closed. The first import does not reconstruct individual calls. Empty periods mean no recorded usage, not proof of inactivity.</p><p>24H rolls by the hour; day windows include today in your viewer timezone. Rise & Fade shows the trailing seven displayed days or four hours. Echo outlines the preceding window on the same scale at the end of cumulative playback. Eras shows the path to the selected time.</p><p>Ambient lines are decorative. Only measured increases trigger a bright pulse. The highest towers fit the available space; compare within one frame. Smaller categories roll into Rest on narrow screens. Select a lab below to isolate it.</p></details><div class="bar note"><label class="check"><input type="checkbox" id="amounts"> Include counts in postcard</label><small>SVG · no model names or profile · lab shares by default</small></div></section></main>`
+  root.innerHTML = `<style>${styles}</style><main class="tg"><div class="bar"><div class="row"><h1><span>⬡</span> TOKEN GRID</h1><small class="tag badge" id="status"></small></div><div class="row" id="actions"></div></div><div id="banner"></div>
+ <section id="welcome" hidden><h2>Welcome to Token Grid</h2><p>Each tower is a model family. Height shows usage; the layers are models. Select a tower to see who climbed to the top.</p><div class="row"><button class="main" data-key="start">Play your history</button><button data-key="demo">Explore a demo</button><button data-key="skip">Show my city</button></div></section>
+ <dialog id="share" aria-labelledby="share-title"><h2 id="share-title">Save a postcard</h2><small>Lab mix is visible. Model names and profile are omitted. Nothing is posted.</small>
+ <label>Format <select id="format"><option>Skyline</option><option>Wrapped</option></select></label>
+ <label><input type="checkbox" id="amounts"> Include counts instead of shares</label><small>Skyline includes Echo when active. Wrapped shows the current frame only.</small><div class="bar"><button data-key="back">Cancel</button><button class="main" data-key="download">Download SVG</button></div></dialog><small role="status" id="feedback"></small>
+ <dialog id="pick" aria-labelledby="pick-title"><h2 id="pick-title">Choose city</h2><b id="pick-name"></b>
+ <p id="pick-note"></p><label>City<select id="target"></select></label><div role="alert"></div>
+ <div class="bar"><button data-key="cancel">Cancel</button><button data-key="save" class="main">Save</button></div></dialog>
+ <section id="body"><div id="controls"></div><small id="meaning"></small><div id="stage" class="stage"></div>
+ <div class="bar"><div class="row" id="transport"></div><div class="rail"><input class="track" type="range" min="1" aria-label="Replay position"><div class="pins" aria-hidden="true"></div></div><small id="stamp"></small></div>
+ <div id="moments"><div id="latest"></div><details id="history"><summary>Milestones</summary><div class="pin-list"></div></details></div>
+ <div id="race"></div><div id="stats" class="stats"></div><details open id="eras"><summary>Eras · select a point to replay</summary><div id="stream"></div></details><div id="legend"></div><div class="cards"></div><details><summary>How to read this city</summary><p>Traffic = input + cache reads + cache writes + output. Fresh excludes cache reads. Reasoning is not added again. These are counts, not charges. Labs are inferred from model names, not billing routes. Other includes unknowns. Local &amp; Open groups local labels and recognized open model families, including hosted ones. It does not verify hardware location. Collective groups ensemble and collective labels. Assign your own presets from the rankings. Select a model spire or a name on the leaderboard to choose its city. ◆ means a custom choice. Choose Automatic to undo. Select the pink tower to explore individual models. The leading model sits at the roof of each lab. Select a lab to watch models enter from below and climb by the selected metric. Ties favor earlier recorded use, then name. Scroll sideways in a focused city to see more towers.</p><p>Usage is placed at the last recorded time of each observed increment. Historical timing is approximate, especially for long sessions or when the page was closed. The first import does not reconstruct individual calls. Empty periods mean no recorded usage, not proof of inactivity.</p><p>24H rolls by the hour; day windows include today in your viewer timezone. Rise & Fade shows the trailing seven displayed days or four hours. Echo outlines the preceding window on the same scale at the end of cumulative playback. Eras shows the path to the selected time.</p><p>Ambient lines are decorative. Only measured increases trigger a bright pulse. The highest towers fit the available space; compare within one frame. Smaller categories roll into Rest on narrow screens. Select a lab below to isolate it.</p></details></section></main>`
   const stop = () => {
     s.playing = false
     clearTimeout(timer)
@@ -519,7 +750,63 @@ function mount(root, offline = false) {
     s.step = null
     s.pulse = null
   }
+  const picker = $('#pick'), share = $('#share')
+  let exportFrame = null
+  share.onclose = () => { exportFrame = null; $('#amounts').checked = false; if (pending && !s.demo && s.step === null) render() }
+  let editing = ''
+  function dismiss() {
+    if (picker.open) picker.close()
+    editing = ''
+    $('#pick-name').textContent = ''
+    $('#target').replaceChildren()
+    $('#pick [role=alert]').textContent = ''
+  }
+  function choose(model) {
+    if (!frame?.groups.some(g => g.parts.some(p => p.name === model))) return
+    stop()
+    render()
+    editing = model
+    $('#pick-name').textContent = model
+    $('#pick-note').textContent = s.demo
+      ? 'Try a move across the fictional history. Demo choices last only until you close this view.'
+      : 'Applies to this exact model label across all dates on this device and profile. Usage totals stay the same.'
+    $('#target').innerHTML = `<option value="">Automatic · ${esc(labOf(model))}</option>` +
+      labs.map(([city]) => `<option value="${esc(city)}">${esc(city)}</option>`).join('')
+    $('#target').value = s.overrides.get(model) ?? ''
+    picker.showModal()
+    $('#target').focus()
+  }
+  picker.oncancel = e => { e.preventDefault(); dismiss() }
+  const unsubscribe = store?.subscribe(next => {
+    saved = next
+    if (s.demo) return
+    s.overrides = saved
+    s.pulse = null
+    if (s.filter && frame?.groups[0]?.parts.length &&
+        !frame.groups[0].parts.some(p => labOf(p.name, saved) === s.filter)) s.filter = ''
+    render()
+  })
+  function applyChoice() {
+    const name = editing, city = $('#target').value, focused = s.filter
+    if (!picker.open || !name || (city && !validCity(city))) return
+    if (s.demo) {
+      if (city) sandbox.set(name, city)
+      else sandbox.delete(name)
+    } else if (!store?.save(name, city)) {
+      $('#pick [role=alert]').textContent = 'Could not verify local storage. Cancel and reopen Token Grid to check.'
+      return
+    }
+    dismiss()
+    const dest = labOf(name, s.overrides)
+    if (focused) s.filter = dest
+    s.pulse = null
+    render()
+    $('#feedback').textContent = `${s.demo ? 'Demo' : city ? 'Saved' : 'Automatic'} · ${dest} · All dates`
+    const moved = [...root.querySelectorAll('.rank [data-assign]')].find(el => el.dataset.assign === name)
+    moved?.focus({preventScroll:true})
+  }
   function render(chrome = true) {
+    $('#feedback').textContent = ''
     if (!s.demo && s.step === null && pending) {
       live = pending
       pending = null
@@ -531,6 +818,7 @@ function mount(root, offline = false) {
       focusText = oldFocus?.textContent
     $('#status').textContent = s.demo ? 'Fictional demo' : status
     $('#body').hidden = !ok
+    $('#welcome').hidden = !welcome || !ok || s.demo
     $('#actions').innerHTML =
       (offline ? '' : btn('demo', s.demo ? 'Profile' : 'Demo', s.demo)) +
       (ok
@@ -541,10 +829,19 @@ function mount(root, offline = false) {
       ? ''
       : `<div class="banner">${emptyState(live, status)}${btn('demo', 'Explore demo')}</div>`
     if (!ok) {
-      for (const id of ['#controls', '#stage', '#stream', '#stats', '#legend', '.cards', '#stamp'])
+      dismiss()
+      frame = null
+      if (share.open) share.close()
+      $('#moments').hidden = true
+      $('.pins').replaceChildren()
+      $('.pin-list').replaceChildren()
+      $('#latest').textContent = ''
+      $('#meaning').textContent = ''
+      for (const id of ['#controls', '#stage', '#stream', '#stats', '#legend', '.cards', '#stamp', '#race'])
         $(id).replaceChildren()
       return
     }
+    const priorFocusVisible = !!frame?.groups.length
     const f = (frame = timeline(data, s)),
       run = s.view === '30-Day Run',
       atEnd = f.step === f.frames
@@ -552,9 +849,9 @@ function mount(root, offline = false) {
     const echoAllowed = s.period !== 'All' && atEnd && s.mode === 'Cumulative' && !s.playing
     const replay = s.playing || !atEnd
     $('#status').textContent = (s.demo ? 'Fictional demo' : status) + (replay ? ' · Replay' : '')
-    if (chrome) {
+    if (chrome || (s.filter && priorFocusVisible !== !!f.groups.length)) {
       $('#controls').innerHTML =
-        `<div class="bar">${buttons('view', ['Hermes Direct', 'By Lab', 'By Model', '30-Day Run'], s.view)}${buttons('period', run ? ['30D'] : ['24H', '7D', '30D', '90D', 'All'], s.period)}</div><div class="bar"><div class="row">${buttons('lens', metrics, metrics[s.lens])}${s.filter ? btn('clear', s.filter + ' ×', true) : ''}</div><div class="row">${run ? buttons('run', ['Daily', 'Cumulative'], s.run) : ''}${s.period === 'All' || s.mode !== 'Cumulative' || run ? '' : btn('echo', 'Echo', s.echo, echoAllowed ? '' : 'disabled')}</div></div>`
+        `<div class="bar">${buttons('view', ['Hermes Direct', 'By Lab', 'By Model', '30-Day Run'], s.view)}${buttons('period', run ? ['30D'] : ['24H', '7D', '30D', '90D', 'All'], s.period)}</div><div class="bar"><div class="row">${buttons('lens', metrics, metrics[s.lens])}${s.filter ? btn('clear', (f.groups.length ? esc(s.filter) : 'Focus') + ' ×', true) : ''}</div><div class="row">${run ? buttons('run', ['Daily', 'Cumulative'], s.run) : ''}${s.period === 'All' || s.mode !== 'Cumulative' || run ? '' : btn('echo', 'Echo', s.echo, echoAllowed ? '' : 'disabled')}</div></div>`
       $('#transport').innerHTML =
         `<button data-key="play" class="play">${s.playing ? 'Ⅱ Pause' : '▶ Play'}</button><select aria-label="Playback mode" id="mode">${['Cumulative', 'Rise & Fade'].map((v) => `<option ${s.mode === v ? 'selected' : ''}>${v}</option>`).join('')}</select>${buttons('speed', ['1×', '2×', '4×'], s.speed + '×')}`
     }
@@ -571,6 +868,17 @@ function mount(root, offline = false) {
     const stamp = dateLabel(f.until - 1, f.hour)
     scrub.setAttribute('aria-valuetext', stamp)
     $('#stamp').textContent = stamp
+    const points = milestones(f, s), last = points.at(-1)
+    const describe = p => `${dateLabel(f.cuts[p.step] - 1, f.hour)} · ${p.note}`
+    $('#meaning').textContent = [explain[s.lens], s.demo ? 'Fictional data' : 'Timing approximate · last observation',
+      !s.demo && data.skipped ? `Partial data · ${Number(data.skipped)} invalid rows omitted` : '',
+      !s.demo && !data.sampling ? 'Sampling unavailable' : '',
+      !f.total ? 'No recorded activity for this selection' : ''].filter(Boolean).join('  /  ')
+    $('#moments').hidden = !last
+    $('#latest').innerHTML = last ? `<small>◆ ${metrics[s.lens].toUpperCase()} · ${dateLabel(f.cuts[last.step]-1, f.hour)}</small> <b>${esc(last.note)}</b>` : ''
+    $('.pins').innerHTML = points.map(p => `<i style="left:${100*(p.step-1)/Math.max(1,f.frames-1)}%"></i>`).join('')
+    $('#history summary').textContent = `Milestones · ${points.length} frames · approximate timing`
+    $('.pin-list').innerHTML = points.reverse().map(p => `<button data-jump="${p.step}">${esc(describe(p))}</button>`).join('')
     const items = [
       [metrics[s.lens], fmt(f.total), explain[s.lens]],
       ['Active labs', f.groups.filter((g) => g.n).length, `${f.current.size} models`],
@@ -591,9 +899,12 @@ function mount(root, offline = false) {
         .filter((g) => g.n)
         .map((g) => `<small style="color:${g.color}">● ${esc(g.name)}</small>`)
         .join('')}</div>`
+    const focused = s.filter && s.view === 'By Model'
     $('#legend').innerHTML =
-      `<div class="bar"><b>${s.filter ? 'Models' : 'Lab breakdown'}</b><small>${f.echo ? 'Now / previous · dashed outline' : s.demo ? 'Synthetic usage' : `As of ${dateLabel(data.now, true)}`}</small></div><small>${s.demo ? 'Illustrative data only.' : `Timing approximate · assigned at last observation · ${pct(f.approx, f.total)} in multi-second records. ${data.skipped ? Number(data.skipped) + ' invalid rows omitted.' : ''} ${data.sampling ? '' : 'Sampling unavailable.'}`}</small>`
-    $('.cards').innerHTML = ledger(f, s)
+      `<div class="bar"><b>${focused ? 'Source' : s.filter ? 'Models' : 'Lab breakdown'}</b><small>${f.echo ? 'Now / previous · dashed outline' : s.demo ? 'Synthetic usage' : `As of ${dateLabel(data.now, true)}`}</small></div><small>${s.demo ? 'Illustrative data only.' : `Timing approximate · assigned at last observation · ${pct(f.approx, f.total)} in multi-second records. ${data.skipped ? Number(data.skipped) + ' invalid rows omitted.' : ''} ${data.sampling ? '' : 'Sampling unavailable.'}`}</small>`
+    $('#race').innerHTML = focused ? ledger(f, s) : ''
+    $('.cards').innerHTML = focused ? '' : ledger(f, s)
+    $('#legend').hidden = !!focused && s.demo
     if (focusKey && oldFocus !== root.activeElement) {
       const targets = [...root.querySelectorAll('[data-key]')].filter(
         (b) => b.dataset.key === focusKey,
@@ -603,18 +914,23 @@ function mount(root, offline = false) {
       })
     }
   }
-  function tick() {
+  function tick(hold = 0) {
     clearTimeout(timer)
     if (!s.playing || paused) return
     timer = setTimeout(
       () => {
+        const animate = !s.still && !window.matchMedia('(prefers-reduced-motion: reduce)').matches &&
+          (s.view === 'By Lab' || (s.view === 'By Model' && s.filter))
+        const before = animate ? rankOrigins(root) : null
         s.step = Math.min(frame.frames, frame.step + 1)
         const done = s.step === frame.frames
         if (done) reset()
         render(done)
-        if (!done) tick()
+        const duration = Math.max(230, 640 / s.speed)
+        const changed = before && climb(root, before, duration)
+        if (!done) tick(changed ? duration + 75 : 0)
       },
-      Math.max(60, Math.min(1000, 32000 / frame.frames) / s.speed),
+      Math.max(hold, 60, Math.min(1000, 32000 / frame.frames) / s.speed),
     )
   }
   function jump(n) {
@@ -623,7 +939,30 @@ function mount(root, offline = false) {
     s.step = n === frame.frames ? null : n
     render()
   }
+  function focusCity(lab) {
+    s.filter = s.filter ? '' : lab
+    if (s.view === 'By Lab' || s.view === 'By Model') s.view = s.filter ? 'By Model' : 'By Lab'
+    $('#stage').scrollLeft = 0
+    render()
+    tick()
+  }
+  $('.tg').onkeydown = (e) => {
+    const model = e.target.closest('g[data-assign]')
+    if (model && ['Enter',' '].includes(e.key)) {
+      e.preventDefault()
+      return choose(model.dataset.assign)
+    }
+    const city = e.target.closest('[data-city]')
+    if (!city || !['Enter', ' '].includes(e.key)) return
+    e.preventDefault()
+    focusCity(city.dataset.city)
+    $('[data-key=clear]')?.focus({ preventScroll: true })
+  }
   $('.tg').onclick = (e) => {
+    const model = e.target.closest('[data-assign]')
+    if (model) return choose(model.dataset.assign)
+    const city = e.target.closest('[data-city]')
+    if (city) return focusCity(city.dataset.city)
     const r = e.target.closest('.river')
     if (r) {
       const box = r.getBoundingClientRect()
@@ -636,24 +975,41 @@ function mount(root, offline = false) {
     if (!b) return
     const key = b.dataset.key,
       v = b.textContent
-    if (b.dataset.filter) {
-      s.filter = s.filter ? '' : b.dataset.filter
-      if (s.view === 'By Lab' && s.filter) s.view = 'By Model'
+    if (b.dataset.jump) return jump(Number(b.dataset.jump))
+    if (key === 'back') return share.close()
+    if (key === 'download' && share.open && exportFrame) {
+      saveCard(exportFrame, { ...s, wrapped: $('#format').value === 'Wrapped', amounts: $('#amounts').checked })
+      share.close()
+      return
+    }
+    if (key === 'cancel') return dismiss()
+    if (key === 'save') return applyChoice()
+    if (b.dataset.filter) return focusCity(b.dataset.filter)
+    if (welcome && !s.demo && (key === 'skip' || key === 'start' || key === 'demo' || key === 'play')) {
+      welcome = false
+      store?.introduce?.()
+    }
+    if (key === 'start') {
+      reset()
+      s.playing = true
+      s.step = 1
     }
     if (key === 'demo') {
       reset()
       s.demo = !s.demo
+      s.overrides = s.demo ? sandbox : saved
       s.filter = ''
       s.amounts = false
       $('#amounts').checked = false
     }
-    if (key === 'clear') s.filter = ''
+    if (key === 'clear') return focusCity('')
     if (key === 'period') {
       reset()
       s.period = v
     }
     if (key === 'view') {
       s.view = v
+      if (v === 'By Lab') s.filter = ''
       if (v === '30-Day Run') {
         reset()
         s.period = '30D'
@@ -666,7 +1022,11 @@ function mount(root, offline = false) {
     if (key === 'speed') s.speed = parseInt(v)
     if (key === 'run' || key === 'era') s[key] = v
     if (key === 'postcard') {
-      saveCard(frame, s)
+      stop()
+      render()
+      exportFrame = frame
+      $('#amounts').checked = false
+      share.showModal()
       return
     }
     if (key === 'play') {
@@ -684,14 +1044,14 @@ function mount(root, offline = false) {
     if (e.target.classList.contains('track')) jump(+e.target.value)
   }
   $('.tg').onchange = (e) => {
-    if (e.target.id === 'amounts') s.amounts = e.target.checked
     if (e.target.id === 'mode') {
-      s.mode = e.target.value
-      if (s.view === '30-Day Run' && s.mode === 'Rise & Fade') s.view = 'By Lab'
+      setPlaybackMode(s, e.target.value)
       render()
     }
   }
   const resize = new ResizeObserver(([e]) => {
+    // A model debut adds a row. Height-only changes must not erase its animation.
+    if (width === e.contentRect.width) return
     width = e.contentRect.width
     if (width > 0) render()
   })
@@ -713,7 +1073,7 @@ function mount(root, offline = false) {
       render()
       return
     }
-    if (s.step !== null && previous && next.rows.length) {
+    if ((s.step !== null || share.open) && previous && next.rows.length) {
       pending = next
       live = previous
       return
@@ -726,7 +1086,7 @@ function mount(root, offline = false) {
       const totals = (d) => {
         const map = new Map()
         for (const row of d.rows) {
-          const name = labOf(row[1])
+          const name = labOf(row[1], s.overrides)
           map.set(name, (map.get(name) || 0) + measure(row, s.lens))
         }
         return map
@@ -752,8 +1112,12 @@ function mount(root, offline = false) {
     destroy() {
       stop()
       clearTimeout(pulseTimer)
+      share.onclose = null
+      if (share.open) share.close()
+      unsubscribe?.()
+      dismiss()
       resize.disconnect()
-      $('.tg').onclick = $('.tg').onchange = $('.tg').oninput = null
+      $('.tg').onkeydown = $('.tg').onclick = $('.tg').onchange = $('.tg').oninput = null
       root.replaceChildren()
     },
   }
@@ -785,6 +1149,7 @@ function Surface({ connection, profile, ctx }) {
         host.state.connectionId.get() === connection && host.state.profile.get() === profile
       if (!valid()) throw Error('Scope changed')
       const data = await ctx.rest('/usage', { timeoutMs: 8000 })
+      if (valid() && data?.version && data.version !== '0.1.0') throw Error('Version mismatch')
       if (
         !valid() ||
         !Number.isSafeInteger(data?.now) ||
@@ -813,7 +1178,9 @@ function Surface({ connection, profile, ctx }) {
   })
   useLayoutEffect(() => {
     const el = node.current
-    app.current = mount(el.shadowRoot || el.attachShadow({ mode: 'open' }))
+    const store = cityStore(ctx.storage, connection, profile, () =>
+      host.state.connectionId.get() === connection && host.state.profile.get() === profile)
+    app.current = mount(el.shadowRoot || el.attachShadow({ mode: 'open' }), false, store)
     let onScreen = false
     const check = () => {
       const show = onScreen && !document.hidden
@@ -836,9 +1203,9 @@ function Surface({ connection, profile, ctx }) {
   useLayoutEffect(() => {
     app.current.update(
       query.isError ? null : query.data,
-      query.isError ? 'Disconnected' : query.data ? 'Live · 10s' : 'Connecting',
+      query.isError ? (query.error?.message === 'Version mismatch' ? 'Version mismatch' : 'Disconnected') : query.data ? 'Live · 10s' : 'Connecting',
     )
-  }, [query.data, query.isError])
+  }, [query.data, query.isError, query.error])
   return createElement('div', {
     ref: node,
     style: { height: '100%', width: '100%', overflow: 'auto', minHeight: 0 },
