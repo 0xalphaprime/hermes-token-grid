@@ -326,7 +326,50 @@ function tower(g, x, base, width, height, max, small, share, privateMode, place 
     '</g>'
   )
 }
-function skyline(f, s, width, card = false) {
+// Choose one vertical unit for the selection, not a new winner-relative one per day.
+// Only this rounded scalar survives. The displayed rows still come from timeline().
+function fixedRuler(data, s, cuts, width) {
+  const models = s.view === 'By Model', direct = s.view === 'Hermes Direct'
+  const slots = models && s.filter ? Infinity : Math.max(2, Math.floor(
+    width < 640 ? Math.max(294, width) / 103 : Math.max(730, Math.min(width,1170)) / 121))
+  const buckets = cuts.slice(1).map(() => new Map())
+  for (const r of data.rows) {
+    const t = r[0], amount = measure(r, s.lens)
+    if (!amount || t < cuts[0] || t >= cuts.at(-1)) continue
+    const lab = labOf(r[1], s.overrides)
+    if (s.filter && s.filter !== lab) continue
+    let lo = 0, hi = buckets.length
+    while (lo + 1 < hi) {
+      const mid = (lo + hi) >> 1
+      if (cuts[mid] <= t) lo = mid
+      else hi = mid
+    }
+    const bin = buckets[lo], key = direct ? '*' : models ? r[1] : lab
+    bin.set(key, (bin.get(key) || 0) + amount)
+  }
+  const span = s.mode !== 'Rise & Fade' ? Infinity : s.period === '24H' ? 4 : 7
+  const counts = new Map()
+  let peak = 0
+  for (const [i, bin] of buckets.entries()) {
+    if (i >= span) for (const [key, n] of buckets[i-span]) {
+      const left = counts.get(key) - n
+      if (left) counts.set(key, left)
+      else counts.delete(key)
+    }
+    for (const [key, n] of bin) counts.set(key, (counts.get(key) || 0) + n)
+    if (span === Infinity && i !== buckets.length-1) continue
+    for (const n of counts.values()) peak = Math.max(peak, n)
+    if (counts.size > slots) {
+      // On narrow screens the grouped Rest tower can be taller than any individual.
+      const pinned = !models && counts.has(LOCAL)
+      const pool = [...counts].filter(([name]) => !pinned || name !== LOCAL).map(([,n]) => n).sort((a,b)=>b-a)
+      peak = Math.max(peak, sum(pool.slice(slots-1-Number(pinned))))
+    }
+  }
+  const step = Math.max(1, 10 ** (Math.floor(Math.log10(peak || 1)) - 1))
+  return (Math.floor(peak / step) + 1) * step
+}
+function skyline(f, s, width, card = false, ruler = 0) {
   const focused = !card && s.view === 'By Model' && !!s.filter
   const small = width < 640,
     slot = small ? 103 : 121,
@@ -374,7 +417,7 @@ function skyline(f, s, width, card = false) {
       },
     ]
   }
-  const max = Math.max(1, ...entries.map((x) => Math.max(x.n, x.old))),
+  const max = Math.max(1, card ? 0 : ruler, ...entries.map((x) => Math.max(x.n, x.old))),
     gap = w / Math.max(1, entries.length),
     size = Math.min(gap * 0.244, small ? 35 : mode === 'Hermes Direct' ? 86 : 52)
   let back = '',
@@ -637,6 +680,13 @@ function ranking(g, echo, overrides) {
     `<li class="rank" data-model="${esc(p.name)}" data-rank="${i + 1}"><b>${p.n ? '#' + (i + 1) : '—'}</b><button type="button" class="name" data-assign="${esc(p.name)}" title="Choose city for ${esc(p.name)}" aria-label="Choose city for ${esc(p.name)}">${esc(shortModel(p.name))}<span aria-hidden="true" class="${overrides?.has(p.name) ? 'assigned' : 'choose'}"></span></button><span>${exact(p.n)}${echo ? ' / ' + exact(p.old) : ''}</span><i style="width:${100 * p.n / (g.n || 1)}%;opacity:${p.tint}"></i></li>`
   ).join('')}</ol>`
 }
+// One clock for all days, including debuts and overtakes. Never skip a recorded step.
+function replayInterval(frames, speed) {
+  return Math.max(60, Math.min(1000, 32000 / frames) / speed)
+}
+function nextBeat(due, now, interval) {
+  return (now - due > interval / 2 ? now : due) + interval
+}
 // Only advance adjacent playback frames. A seek, profile change or lens switch snaps to data.
 function rankOrigins(root) {
   const before = new Map()
@@ -682,6 +732,29 @@ function ledger(f, s) {
     )
     .join('')
 }
+// Only retry known transport failures. Never retry invalid data, changed scope or access denials.
+function retryUsage(attempt, error) {
+  if (attempt !== 0) return false
+  const code = Number(error?.status || error?.statusCode)
+  if (code) return [408, 502, 503, 504].includes(code)
+  return error?.name === 'TimeoutError' ||
+    /^(?:(?:request )?timed out\b|failed to fetch$|fetch failed$|networkerror\b|(?:408|502|503|504):)/i.test(error?.message || '')
+}
+function resumeStep(f, until) {
+  // Match the historical cutoff, not an index that may move when older rows appear.
+  if (until <= f.cuts[0] || until >= f.cuts[f.frames]) return null
+  // Rolling hour boundaries drift between requests. Keep the closest replay frame.
+  const right = f.cuts.findIndex(t => t >= until)
+  if (right === 1) return f.frames > 1 ? 1 : null
+  if (right === f.frames) return right - 1
+  return f.cuts[right] - until < until - f.cuts[right - 1] ? right : right - 1
+}
+function restoreReplay(data, s, bookmark) {
+  s.step = resumeStep(timeline(data, s), bookmark.until)
+  s.playing = bookmark.playing && s.step !== null
+  // Validate focus at the restored cutoff: the lab may have faded since then.
+  if (s.filter && !timeline(data, s).groups.some(g => g.parts.length)) s.filter = ''
+}
 function emptyState(live, status) {
   if (live?.skipped > 0) {
     const n = Number(live.skipped)
@@ -689,6 +762,7 @@ function emptyState(live, status) {
   }
   if (live)
     return '<h2>No recorded usage yet</h2><p>Start a conversation or explore the fictional city.</p>'
+  if (status === 'Reconnecting') return '<h2>Replay paused</h2><p>Waiting for fresh usage. Your place is saved in this view. Switching to Demo ends this replay.</p>'
   if (status === 'Version mismatch') return '<h2>Version mismatch</h2><p>Use the same Token Grid release on the host and Desktop, then reload plugins.</p>'
   return `<h2>${status === 'Connecting' ? 'Reading usage…' : 'Usage unavailable'}</h2><p>Check the active connection and that Token Grid is enabled for this profile.</p>`
 }
@@ -724,7 +798,8 @@ function mount(root, offline = false, store = null) {
     pulse: null,
   }
   const demo = demoData()
-  let pending = null,
+  let bookmark = null,
+    pending = null,
     live = null,
     status = 'Connecting',
     width = 0,
@@ -753,10 +828,10 @@ function mount(root, offline = false, store = null) {
  <section id="body"><div id="controls"></div><small id="meaning"></small><div id="stage" class="stage"></div>
  <div class="bar"><div class="row" id="transport"></div><div class="rail"><input class="track" type="range" min="1" aria-label="Replay position"><div class="pins" aria-hidden="true"></div></div><small id="stamp"></small></div>
  <div id="moments"><div id="latest"></div><details id="history"><summary>Milestones</summary><div class="pin-list"></div></details></div>
- <div id="race"></div><div id="stats" class="stats"></div><details open id="eras"><summary>Eras · select a point to replay</summary><div id="stream"></div></details><div id="legend"></div><div class="cards"></div><details><summary>How to read this city</summary><p>Traffic = input + cache reads + cache writes + output. Fresh excludes cache reads. Reasoning is not added again. These are counts, not charges. Labs are inferred from model names, not billing routes. Other includes unknowns. Local &amp; Open groups local labels and recognized open model families, including hosted ones. It does not verify hardware location. Collective groups ensemble and collective labels. Assign your own presets from the rankings. Select a model spire or a name on the leaderboard to choose its city. ◆ means a custom choice. Choose Automatic to undo. Select the pink tower to explore individual models. The leading model sits at the roof of each lab. Select a lab to watch models enter from below and climb by the selected metric. Ties favor earlier recorded use, then name. Scroll sideways in a focused city to see more towers.</p><p>Usage is placed at the last recorded time of each observed increment. Historical timing is approximate, especially for long sessions or when the page was closed. The first import does not reconstruct individual calls. Empty periods mean no recorded usage, not proof of inactivity.</p><p>24H rolls by the hour; day windows include today in your viewer timezone. Rise & Fade shows the trailing seven displayed days or four hours. Echo outlines the preceding window on the same scale at the end of cumulative playback. Eras shows the path to the selected time.</p><p>Ambient lines are decorative. Only measured increases trigger a bright pulse. The highest towers fit the available space; compare within one frame. Smaller categories roll into Rest on narrow screens. Select a lab below to isolate it.</p></details></section></main>`
+ <div id="race"></div><div id="stats" class="stats"></div><details open id="eras"><summary>Eras · select a point to replay</summary><div id="stream"></div></details><div id="legend"></div><div class="cards"></div><details><summary>How to read this city</summary><p>Traffic = input + cache reads + cache writes + output. Fresh excludes cache reads. Reasoning is not added again. These are counts, not charges. Labs are inferred from model names, not billing routes. Other includes unknowns. Local &amp; Open groups local labels and recognized open model families, including hosted ones. It does not verify hardware location. Collective groups ensemble and collective labels. Assign your own presets from the rankings. Select a model spire or a name on the leaderboard to choose its city. ◆ means a custom choice. Choose Automatic to undo. Select the pink tower to explore individual models. The leading model sits at the roof of each lab. Select a lab to watch models enter from below and climb by the selected metric. Ties favor earlier recorded use, then name. Scroll sideways in a focused city to see more towers.</p><p>Usage is placed at the last recorded time of each observed increment. Historical timing is approximate, especially for long sessions or when the page was closed. The first import does not reconstruct individual calls. Empty periods mean no recorded usage, not proof of inactivity.</p><p>24H rolls by the hour; day windows include today in your viewer timezone. Rise & Fade shows the trailing seven displayed days or four hours. Echo outlines the preceding window on the same scale at the end of cumulative playback. Eras shows the path to the selected time.</p><p>Ambient lines are decorative. Only measured increases trigger a bright pulse. Cumulative playback uses a fixed height per token or call for the selected view and period. A quiet interval adds nothing. Rise &amp; Fade subtracts activity as it leaves the window. Smaller categories roll into Rest on narrow screens. Select a lab below to isolate it.</p></details></section></main>`
   const stop = () => {
     s.playing = false
-    clearTimeout(timer)
+    cancelAnimationFrame(timer)
   }
   const reset = () => {
     stop()
@@ -818,6 +893,14 @@ function mount(root, offline = false, store = null) {
     const moved = [...root.querySelectorAll('.rank [data-assign]')].find(el => el.dataset.assign === name)
     moved?.focus({preventScroll:true})
   }
+  let rulerCache
+  function rulerFor(data, f) {
+    const key = JSON.stringify([s.view, s.lens, s.period, s.filter, s.mode, width, [...s.overrides]])
+    if (!rulerCache || rulerCache.key !== key || rulerCache.source !== data) {
+      rulerCache = { source:data, key, limit:fixedRuler(data, s, f.cuts, width) }
+    }
+    return rulerCache.limit
+  }
   function render(chrome = true) {
     $('#feedback').textContent = ''
     if (!s.demo && s.step === null && pending) {
@@ -849,6 +932,12 @@ function mount(root, offline = false, store = null) {
     if (!ok) {
       dismiss()
       frame = null
+      rulerCache = null
+      exportFrame = null
+      $('.track').removeAttribute('aria-valuetext')
+      $('.track').max = 1
+      $('.track').value = 1
+      $('#history summary').textContent = 'Milestones'
       if (share.open) share.close()
       $('#moments').hidden = true
       $('.pins').replaceChildren()
@@ -879,7 +968,7 @@ function mount(root, offline = false, store = null) {
     stage.classList.toggle('still', !motion)
     stage.innerHTML = run
       ? `<div class="run"><div class="bar"><b>30-Day Run · ${s.run}</b><small>${fmt(f.total)} ${metrics[s.lens]}</small></div>${river(f, s, true)}</div>`
-      : skyline(f, s, width)
+      : skyline(f, s, width, false, rulerFor(data, f))
     const scrub = $('.track')
     scrub.max = f.frames
     scrub.value = f.step
@@ -932,11 +1021,14 @@ function mount(root, offline = false, store = null) {
       })
     }
   }
-  function tick(hold = 0) {
-    clearTimeout(timer)
+  function tick() {
+    cancelAnimationFrame(timer)
     if (!s.playing || paused) return
-    timer = setTimeout(
-      () => {
+    const interval = replayInterval(frame.frames, s.speed)
+    let due = performance.now() + interval
+    function advance(now) {
+      if (now >= due) {
+        due = nextBeat(due, now, interval)
         const animate = !s.still && !window.matchMedia('(prefers-reduced-motion: reduce)').matches &&
           (s.view === 'By Lab' || (s.view === 'By Model' && s.filter))
         const before = animate ? rankOrigins(root) : null
@@ -944,12 +1036,12 @@ function mount(root, offline = false, store = null) {
         const done = s.step === frame.frames
         if (done) reset()
         render(done)
-        const duration = Math.max(230, 640 / s.speed)
-        const changed = before && climb(root, before, duration)
-        if (!done) tick(changed ? duration + 75 : 0)
-      },
-      Math.max(hold, 60, Math.min(1000, 32000 / frame.frames) / s.speed),
-    )
+        if (before) climb(root, before, Math.min(interval, 640 / s.speed))
+        if (done) return
+      }
+      timer = requestAnimationFrame(advance)
+    }
+    timer = requestAnimationFrame(advance)
   }
   function jump(n) {
     stop()
@@ -1020,6 +1112,7 @@ function mount(root, offline = false, store = null) {
       Object.assign(s, { view: 'By Lab', filter: '', period: 'All', mode: 'Cumulative', echo: false, playing: true, step: 1 })
     }
     if (key === 'demo' || key === 'tour') {
+      bookmark = null
       reset()
       s.demo = !s.demo
       s.overrides = s.demo ? sandbox : saved
@@ -1088,15 +1181,25 @@ function mount(root, offline = false, store = null) {
     pending = null
     if (s.demo) return
     if (!live) {
+      // Drop all displayed usage. Only a time and playback intent survive a missed read
+      // in this mount; Page remounts on a connection or profile change.
+      if (state !== 'Disconnected') bookmark = null
+      else if (frame && s.step !== null) bookmark = { until: frame.until, playing: s.playing }
+      if (bookmark) status = 'Reconnecting'
       reset()
-      s.filter = ''
-      $('.cards').replaceChildren()
-      $('#stage').replaceChildren()
-      $('#stream').replaceChildren()
-      $('#stats').replaceChildren()
-      $('#legend').replaceChildren()
+      if (!bookmark) s.filter = ''
       render()
       return
+    }
+    if (bookmark) {
+      const savedPosition = bookmark
+      bookmark = null
+      if (next.rows.length) {
+        restoreReplay(next, s, savedPosition)
+        render()
+        tick()
+        return
+      }
     }
     if ((s.step !== null || share.open) && previous && next.rows.length) {
       pending = next
@@ -1165,7 +1268,8 @@ function Surface({ connection, profile, ctx }) {
   const query = useQuery({
     queryKey: ['token-grid', connection, profile, 'usage'],
     enabled: visible,
-    retry: false,
+    retry: retryUsage,
+    retryDelay: 900,
     gcTime: 0,
     refetchInterval: 10000,
     refetchIntervalInBackground: false,
@@ -1226,10 +1330,12 @@ function Surface({ connection, profile, ctx }) {
     }
   }, [])
   useLayoutEffect(() => {
-    app.current.update(
-      query.isError ? null : query.data,
-      query.isError ? (query.error?.message === 'Version mismatch' ? 'Version mismatch' : 'Disconnected') : query.data ? 'Live · 10s' : 'Connecting',
-    )
+    const error = query.error, reason = error?.message || ''
+    const blocked = ['Scope changed', 'Invalid usage', 'Incompatible profile'].includes(reason) ||
+      [401, 403, 404].includes(Number(error?.status || error?.statusCode)) || /^(401|403|404):/.test(reason)
+    const failure = reason === 'Version mismatch' ? reason : blocked ? 'Unavailable' : 'Disconnected'
+    app.current.update(query.isError ? null : query.data,
+      query.isError ? failure : query.data ? 'Live · 10s' : 'Connecting')
   }, [query.data, query.isError, query.error])
   return createElement('div', {
     ref: node,

@@ -25,6 +25,26 @@ for (const period of ['All', '24H', '7D', '30D', '90D']) {
     }
   }
 }
+// 2×: rank changes fit inside the same clock as growth. Never compress a stall into a burst.
+for (const speed of [1, 2, 4]) {
+  const beat = replayInterval(125, speed)
+  assert.equal(beat, 256 / speed)
+  assert.equal(nextBeat(1000, 1008, beat), 1000 + beat)
+  assert.equal(nextBeat(1000, 2000, beat), 2000 + beat)
+}
+assert.equal(replayInterval(7, 2), 500)
+assert.equal(replayInterval(1000, 2), 60)
+// A single full-scale ruler must fit every frame, even while the leader changes.
+for (const view of ['By Lab','By Model','Hermes Direct']) {
+  for (const mode of ['Cumulative','Rise & Fade']) {
+    const opts = {...state,view,mode}
+    const ceiling = fixedRuler(sample, opts, end.cuts, 1100)
+    const all = end.cuts.slice(1).map((_,i) => timeline(sample,{...opts,step:i+1}))
+    const peaks = all.map(f => view==='By Lab' ? Math.max(0,...f.groups.map(g=>g.n)) : view==='By Model' ? Math.max(0,...f.current.values()) : f.total)
+    assert.ok(ceiling >= Math.max(...peaks))
+    assert.ok(ceiling < 1.5 * Math.max(...peaks))
+  }
+}
 const early = timeline(sample, { ...state, step: 20 })
 assert.doesNotMatch(
   skyline(early, state, 900) + ledger(early, state) + river(early, { ...state, era: 'Share' }),
@@ -34,6 +54,9 @@ assert.doesNotMatch(
 for (const frame of [end, timeline(sample, { ...state, step: 100 })]) {
   const city = skyline(frame, state, 1100)
   assert.match(city, /data-band=/)
+  assert.match(city, /data-city="Anthropic"/)
+  assert.match(city, /data-band="claude-sable"/)
+  assert.doesNotMatch(city, /<animate/) // seeks and stills land on exact geometry
   assert.match(city, />sable[^<]*<\/text>/)
   assert.doesNotMatch(city, /<rect[^>]*\srx=/)
 }
@@ -64,6 +87,36 @@ for (const amounts of [false, true]) {
   assert.match(comparison, /OpenAI/)
   assert.doesNotMatch(comparison, /Google|Faded/)
 }
+// One retry for transport failures, no retry for permission or data failures.
+for (const error of [{name:'TimeoutError'}, Error('Request timed out after 8000ms'), {status:503}, Error('Failed to fetch')]) {
+  assert.equal(retryUsage(0,error),true)
+  assert.equal(retryUsage(1,error),false)
+}
+for (const error of [Error('403: denied'), {status:401,message:'Failed to fetch'}, Error('Scope changed'), Error('Invalid usage')])
+  assert.equal(retryUsage(0,error),false)
+const cursor = { cuts:[0,10,20,30,40],frames:4 }
+assert.equal(resumeStep(cursor,20),2)
+assert.equal(resumeStep(cursor,21),2)
+assert.equal(resumeStep(cursor,19),2)
+assert.equal(resumeStep(cursor,39),3)
+assert.equal(resumeStep({cuts:[-10,...cursor.cuts],frames:5},20),3)
+for (const limit of [-5,0,40,50]) assert.equal(resumeStep(cursor,limit),null)
+// Reconnect after reset: Local & Open was active at the bookmark but has faded by now.
+const disconnected = { ...state, view: 'By Model', mode: 'Rise & Fade', filter: LOCAL, step: null, playing: false }
+assert.equal(timeline(sample, disconnected).total, 0)
+for (const playing of [false, true]) {
+  const s = { ...disconnected }
+  restoreReplay(sample, s, { until: early.until, playing })
+  assert.equal(s.step, early.step)
+  assert.equal(s.playing, playing)
+  assert.equal(s.filter, LOCAL)
+  assert.ok(timeline(sample, s).current.has('local-orbit'))
+}
+// A lab that only appears later must not keep focus at the restored frame.
+const futureLab = { ...disconnected, filter: 'Google' }
+restoreReplay(sample, futureLab, { until: early.until, playing: false })
+assert.equal(futureLab.filter, '')
+assert.match(emptyState(null,'Reconnecting'),/Replay paused/)
 const warning = emptyState({ rows: [], skipped: 3 }, 'Live')
 assert.match(warning, /3 invalid rows omitted/)
 assert.doesNotMatch(warning, /No recorded usage yet/)
@@ -181,7 +234,7 @@ for (const [i, rank] of [0, 3, 3, 2, 1].entries()) {
     assert.ok(focus.includes(`data-spire="claude-iris"`))
   }
   assert.deepEqual([...overview.matchAll(/data-band="([^"]+)"/g)].map(m => m[1]), group.parts.map(p => p.name).reverse())
-  assert.doesNotMatch(skyline(snap, raceState, 1100, true), /data-rank|data-band|data-spire|claude-/)
+  assert.doesNotMatch(skyline(snap, raceState, 1100, true), /data-rank|data-band|data-spire|data-tower|data-layer|<animate|claude-/)
 }
 assert.equal(timeline(raceData, { ...raceState, step: 2, lens: 3 }).groups[0].parts[0].name, 'claude-iris')
 assert.equal(shortModel('claude-opus-5-5'), 'Opus 5.5')
@@ -224,10 +277,10 @@ if (process.argv[2]) {
     .map((label, lens) => {
       const s = { ...state, lens },
         f = timeline(sample, s)
-      return `<input type="radio" name="lens" id="lens${lens}" ${lens ? '' : 'checked'}><label for="lens${lens}">${label}</label><section><div class="stage">${skyline(f, s, 800)}</div><div class="bar"><h2>${fmt(f.total)} · ${label}</h2><small>${explain[lens]}</small></div>${river(f, { ...s, era: 'Share' })}<div class="cards">${ledger(f, s).replace(/<button[^>]*>([^<]*?)(?: ↗|<span[^>]*><\/span>)?<\/button>/g, '<strong class="name">$1</strong>')}</div></section>`
+      return `<input type="radio" name="lens" id="lens${lens}" ${lens ? '' : 'checked'}><label for="lens${lens}">${label}</label><section><div class="stage">${skyline(f, s, 800, false, fixedRuler(sample, s, f.cuts, 800))}</div><div class="bar"><h2>${fmt(f.total)} · ${label}</h2><small>${explain[lens]}</small></div>${river(f, { ...s, era: 'Share' })}<div class="cards">${ledger(f, s).replace(/<button[^>]*>([^<]*?)(?: ↗|<span[^>]*><\/span>)?<\/button>/g, '<strong class="name">$1</strong>')}</div></section>`
     })
     .join('')
-  const html = `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Token Grid · Fictional demo</title><style>body{background:#090a1f;margin:0} ${styles} .fallback{display:flex;flex-wrap:wrap;gap:8px}.fallback section{order:2;display:none;width:100%}.fallback input{position:absolute;opacity:0}.fallback label{border:1px solid #40486e;border-radius:6px;padding:6px 11px;cursor:pointer}.fallback input:checked+label{background:#6cedee;color:#06071a}.fallback input:checked+label+section{display:block}.fallback h1,.fallback p{width:100%}.fallback .rank{display:grid;grid-template-columns:30px minmax(0,1fr) auto}.fallback .cards .bar{display:flex;justify-content:space-between}</style><body><div id="city"><main class="tg fallback"><h1>⬡ TOKEN GRID · <small>FICTIONAL DEMO</small></h1><p>Switch lenses below. Open the downloaded file in a browser for playback, Echo and postcards.</p>${tabs}</main></div><script>${process.env.GRID_RENDERER}\nmount(document.getElementById('city').attachShadow({mode:'open'}),true)</script></body></html>`
+  const html = `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Token Grid · Fixed scale · Fictional demo</title><style>body{background:#090a1f;margin:0} ${styles} .fallback{display:flex;flex-wrap:wrap;gap:8px}.fallback section{order:2;display:none;width:100%}.fallback input{position:absolute;opacity:0}.fallback label{border:1px solid #40486e;border-radius:6px;padding:6px 11px;cursor:pointer}.fallback input:checked+label{background:#6cedee;color:#06071a}.fallback input:checked+label+section{display:block}.fallback h1,.fallback p{width:100%}.fallback .rank{display:grid;grid-template-columns:30px minmax(0,1fr) auto}.fallback .cards .bar{display:flex;justify-content:space-between}</style><body><div id="city"><main class="tg fallback"><h1>⬡ TOKEN GRID · <small>FICTIONAL DEMO</small></h1><p>Switch lenses below. Open the downloaded file in a browser for playback, Echo and postcards.</p>${tabs}</main></div><script>${process.env.GRID_RENDERER}\nmount(document.getElementById('city').attachShadow({mode:'open'}),true)</script></body></html>`
   writeFileSync(process.argv[2], html.replace(/[ \t]+$/gm, '') + '\n')
 }
 console.log(
