@@ -115,7 +115,7 @@ Desktop saves only the label and city for each override in local preferences for
 - **Traffic** = uncached input + cache reads + cache writes + output. **Fresh** excludes cache reads. Reasoning isn’t added again. **Calls** counts recorded requests, including auxiliary work. These numbers don’t measure cost or quality.
 - **Historical timing is approximate.** The first import and increases while the view was closed are assigned to each row’s last observed activity. Each frame includes only increments ending by its cutoff. Counter corrections or resets rebase the row. Deleted rows disappear. Without cache access each refresh is a new import.
 - **24H** uses rolling hours. Day ranges use your local calendar, including today. **Echo** compares with the immediately preceding window, which can include a full day against a partial today. **Rise & Fade** shows up to seven days or four hours.
-- **Tower height** uses one linear scale across the selection during playback, so equal additions give equal growth even for the leader. Changing the view, width or data can change the scale. A taller Echo outline can expand it. Postcards fit the exported frame. Narrow layouts group smaller entries into **Rest**; the breakdown lists individual amounts.
+- **Tower height** uses one linear scale across the selection during playback, so equal additions give equal growth even for the leader. Changing the view, width or data can change the scale. A taller Echo outline can expand it. Postcards fit the exported frame. On a phone, **By Lab** fits every lab in one view (**Local** means **Local & Open**). In **By Model**, swipe sideways or use the arrows when more towers are available. You can scroll down to **Milestones** and **Eras** while playback continues.
 - **Milestones** mark first positive activity in the selected period, changes of outright leader and the first frame with at least 10% Local & Open share. Focus a lab to follow its models instead. With Rise & Fade a lead can change when old activity expires.
 
 ## Advanced setup
@@ -152,7 +152,7 @@ To remove Token Grid, disable the Desktop contribution, then run `hermes plugins
 <details>
 <summary>Development and testing</summary>
 
-Run `python -m unittest discover -s tests -v` in a Hermes Python environment with FastAPI and its test client, `node --check desktop/plugin.js`, and `TZ=America/New_York python tests/check.py docs/index.html` with Node 22. The last command regenerates the demo. Validate the checkout with `hermes plugins validate . --install-deps` in a disposable environment before distribution. Contributions should include a regression test and only fictional fixtures and screenshots.
+Run `python -m unittest discover -s tests -v` in a Hermes Python environment with FastAPI and its test client, `node --check desktop/plugin.js`, and `TZ=America/New_York python tests/check.py docs/index.html` with Node 22. The last command regenerates the demo. With Playwright, Chromium and WebKit installed, run `python tests/mobile.py` to check the portrait layout and scroll behavior. Validate the checkout with `hermes plugins validate . --install-deps` in a disposable environment before distribution. Contributions should include a regression test and only fictional fixtures and screenshots.
 
 </details>
 

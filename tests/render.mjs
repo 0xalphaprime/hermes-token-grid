@@ -38,12 +38,29 @@ assert.equal(replayInterval(1000, 2), 60)
 for (const view of ['By Lab','By Model','Hermes Direct']) {
   for (const mode of ['Cumulative','Rise & Fade']) {
     const opts = {...state,view,mode}
-    const ceiling = fixedRuler(sample, opts, end.cuts, 1100)
+    const ceiling = fixedRuler(sample, opts, end.cuts)
     const all = end.cuts.slice(1).map((_,i) => timeline(sample,{...opts,step:i+1}))
     const peaks = all.map(f => view==='By Lab' ? Math.max(0,...f.groups.map(g=>g.n)) : view==='By Model' ? Math.max(0,...f.current.values()) : f.total)
     assert.ok(ceiling >= Math.max(...peaks))
     assert.ok(ceiling < 1.5 * Math.max(...peaks))
   }
+}
+// Portrait shows each lab and uses the same vertical ruler as the wide skyline.
+for (const width of [284, 354, 394, 638]) {
+  for (const mode of ['Cumulative', 'Rise & Fade']) {
+    const opts = { ...state, mode }
+    const narrow = fixedRuler(sample, opts, end.cuts)
+    for (const step of [1, 20, 100, end.frames]) {
+      const f = timeline(sample, { ...opts, step })
+      const chart = skyline(f, opts, width, false, narrow)
+      assert.doesNotMatch(chart, />Rest<|min-width:/)
+      assert.equal((chart.match(/data-city=/g) || []).length, f.groups.filter(g => g.parts.length).length)
+    }
+  }
+  const models = { ...state, view: 'By Model' }
+  const spires = skyline(end, models, width, false, fixedRuler(sample, models, end.cuts))
+  assert.equal((spires.match(/data-assign=/g) || []).length, end.current.size)
+  assert.match(spires, /min-width:/)
 }
 const early = timeline(sample, { ...state, step: 20 })
 assert.doesNotMatch(
@@ -277,10 +294,10 @@ if (process.argv[2]) {
     .map((label, lens) => {
       const s = { ...state, lens },
         f = timeline(sample, s)
-      return `<input type="radio" name="lens" id="lens${lens}" ${lens ? '' : 'checked'}><label for="lens${lens}">${label}</label><section><div class="stage">${skyline(f, s, 800, false, fixedRuler(sample, s, f.cuts, 800))}</div><div class="bar"><h2>${fmt(f.total)} · ${label}</h2><small>${explain[lens]}</small></div>${river(f, { ...s, era: 'Share' })}<div class="cards">${ledger(f, s).replace(/<button[^>]*>([^<]*?)(?: ↗|<span[^>]*><\/span>)?<\/button>/g, '<strong class="name">$1</strong>')}</div></section>`
+      return `<input type="radio" name="lens" id="lens${lens}" ${lens ? '' : 'checked'}><label for="lens${lens}">${label}</label><section><div class="stage">${skyline(f, s, 800, false, fixedRuler(sample, s, f.cuts))}</div><div class="bar"><h2>${fmt(f.total)} · ${label}</h2><small>${explain[lens]}</small></div>${river(f, { ...s, era: 'Share' })}<div class="cards">${ledger(f, s).replace(/<button[^>]*>([^<]*?)(?: ↗|<span[^>]*><\/span>)?<\/button>/g, '<strong class="name">$1</strong>')}</div></section>`
     })
     .join('')
-  const html = `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Token Grid · Fixed scale · Fictional demo</title><style>body{background:#090a1f;margin:0} ${styles} .fallback{display:flex;flex-wrap:wrap;gap:8px}.fallback section{order:2;display:none;width:100%}.fallback input{position:absolute;opacity:0}.fallback label{border:1px solid #40486e;border-radius:6px;padding:6px 11px;cursor:pointer}.fallback input:checked+label{background:#6cedee;color:#06071a}.fallback input:checked+label+section{display:block}.fallback h1,.fallback p{width:100%}.fallback .rank{display:grid;grid-template-columns:30px minmax(0,1fr) auto}.fallback .cards .bar{display:flex;justify-content:space-between}</style><body><div id="city"><main class="tg fallback"><h1>⬡ TOKEN GRID · <small>FICTIONAL DEMO</small></h1><p>Switch lenses below. Open the downloaded file in a browser for playback, Echo and postcards.</p>${tabs}</main></div><script>${process.env.GRID_RENDERER}\nmount(document.getElementById('city').attachShadow({mode:'open'}),true)</script></body></html>`
+  const html = `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Token Grid · Fixed scale · Fictional demo</title><style>body{background:#090a1f;margin:0} ${styles} @media(max-width:736px){.fallback .cards{grid-template-columns:1fr}} .fallback{display:flex;flex-wrap:wrap;gap:8px}.fallback section{order:2;display:none;width:100%}.fallback input{position:absolute;opacity:0}.fallback label{border:1px solid #40486e;border-radius:6px;padding:6px 11px;cursor:pointer}.fallback input:checked+label{background:#6cedee;color:#06071a}.fallback input:checked+label+section{display:block}.fallback h1,.fallback p{width:100%}.fallback .rank{display:grid;grid-template-columns:30px minmax(0,1fr) auto}.fallback .cards .bar{display:flex;justify-content:space-between}</style><body><div id="city"><main class="tg fallback"><h1>⬡ TOKEN GRID · <small>FICTIONAL DEMO</small></h1><p>Switch lenses below. Open the downloaded file in a browser for playback, Echo and postcards.</p>${tabs}</main></div><script>${process.env.GRID_RENDERER}\nmount(document.getElementById('city').attachShadow({mode:'open'}),true)</script></body></html>`
   writeFileSync(process.argv[2], html.replace(/[ \t]+$/gm, '') + '\n')
 }
 console.log(

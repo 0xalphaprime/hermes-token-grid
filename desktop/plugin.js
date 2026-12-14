@@ -244,8 +244,9 @@ function timeline(data, s) {
 const hex = (x, y, w, h) =>
   `${x - w},${y} ${x - w * 0.72},${y - h} ${x + w * 0.72},${y - h} ${x + w},${y} ${x + w * 0.72},${y + h} ${x - w * 0.72},${y + h}`
 const diamond = (x, y, w, h) => `${x - w},${y} ${x},${y - h} ${x + w},${y} ${x},${y + h}`
-function text(x, y, label, color = '#e9f1ff', size = 12, bold = 600) {
-  return `<text x="${x}" y="${y}" fill="${color}" text-anchor="middle" font-family="ui-monospace,monospace" font-size="${size}" font-weight="${bold}">${esc(label)}</text>`
+function text(x, y, label, color = '#e9f1ff', size = 12, bold = 600, room = Infinity) {
+  const fit = String(label).length * size * 0.62 > room ? ` textLength="${room}" lengthAdjust="spacingAndGlyphs"` : ''
+  return `<text x="${x}" y="${y}" fill="${color}" text-anchor="middle" font-family="ui-monospace,monospace" font-size="${size}" font-weight="${bold}"${fit}>${esc(label)}</text>`
 }
 function pipe(d, color, active, pulse) {
   return `<g fill="none" stroke-linejoin="round" stroke-linecap="round" stroke="${color}"><path d="${d}" stroke-width="13" opacity=".08"/><path d="${d}" stroke-width="6" opacity=".23"/><path d="${d}" stroke-width="2" opacity=".84"/>${active ? `<path class="flow" d="${d}" stroke="white" stroke-width="2" stroke-dasharray="12 41"/>` : ''}${pulse ? `<path class="burst" d="${d}" stroke="white" stroke-width="6" pathLength="100" stroke-dasharray="16 120"/>` : ''}</g>`
@@ -267,7 +268,7 @@ function shortModel(name) {
   return name.replace(/^claude-(opus|sonnet|haiku|fable)-(\d+)(?:[-.](\d{1,2})(?=-|$))?/i,
     (_, family, major, minor) => family[0].toUpperCase() + family.slice(1) + ' ' + major + (minor ? '.' + minor : ''))
 }
-function tower(g, x, base, width, height, max, small, share, privateMode, place = 0) {
+function tower(g, x, base, width, height, max, small, share, privateMode, place = 0, room = Infinity) {
   const w = width,
     z = w * 0.3,
     c = g.color,
@@ -302,7 +303,7 @@ function tower(g, x, base, width, height, max, small, share, privateMode, place 
     svg += `<g fill="none" stroke="${c}" stroke-dasharray="4 4"><polygon points="${diamond(x, o, w + 4, z + 2)}"/><path d="M${x - w - 4} ${base}V${o}M${x + w + 4} ${base}V${o}"/></g>`
   }
   const label = base - Math.max(g.n, g.old) * scale - z - 36
-  const name = place ? shortModel(g.name).replace(/^claude-/i, '') : g.name
+  const name = place ? shortModel(g.name).replace(/^claude-/i, '') : g.name === LOCAL && room < 87 ? 'Local' : g.name
   svg += `<path d="M${x} ${top - z}V${label + 20}" stroke="${c}" opacity=".6"/><circle cx="${x}" cy="${label + 20}" r="2" fill="${c}"/>`
   return (
     svg +
@@ -313,8 +314,9 @@ function tower(g, x, base, width, height, max, small, share, privateMode, place 
         ? name.slice(0, small ? 10 : 13) + '…'
         : name,
       c,
-      small ? 12 : 14,
+      room < 76 ? 11 : small ? 12 : 14,
       700,
+      room,
     ) +
     text(
       x,
@@ -322,16 +324,16 @@ function tower(g, x, base, width, height, max, small, share, privateMode, place 
       g.n ? (privateMode ? share : (place ? '#' + place + ' · ' : '') + fmt(g.n)) : g.old ? 'Previous' : 'Faded',
       '#ecf6ff',
       small ? 11 : 12,
+      600,
+      room,
     ) +
     '</g>'
   )
 }
 // Choose one vertical unit for the selection, not a new winner-relative one per day.
 // Only this rounded scalar survives. The displayed rows still come from timeline().
-function fixedRuler(data, s, cuts, width) {
+function fixedRuler(data, s, cuts) {
   const models = s.view === 'By Model', direct = s.view === 'Hermes Direct'
-  const slots = models && s.filter ? Infinity : Math.max(2, Math.floor(
-    width < 640 ? Math.max(294, width) / 103 : Math.max(730, Math.min(width,1170)) / 121))
   const buckets = cuts.slice(1).map(() => new Map())
   for (const r of data.rows) {
     const t = r[0], amount = measure(r, s.lens)
@@ -359,12 +361,6 @@ function fixedRuler(data, s, cuts, width) {
     for (const [key, n] of bin) counts.set(key, (counts.get(key) || 0) + n)
     if (span === Infinity && i !== buckets.length-1) continue
     for (const n of counts.values()) peak = Math.max(peak, n)
-    if (counts.size > slots) {
-      // On narrow screens the grouped Rest tower can be taller than any individual.
-      const pinned = !models && counts.has(LOCAL)
-      const pool = [...counts].filter(([name]) => !pinned || name !== LOCAL).map(([,n]) => n).sort((a,b)=>b-a)
-      peak = Math.max(peak, sum(pool.slice(slots-1-Number(pinned))))
-    }
   }
   const step = Math.max(1, 10 ** (Math.floor(Math.log10(peak || 1)) - 1))
   return (Math.floor(peak / step) + 1) * step
@@ -374,8 +370,10 @@ function skyline(f, s, width, card = false, ruler = 0) {
   const small = width < 640,
     slot = small ? 103 : 121,
     visibleWidth = small ? Math.max(294, width) : Math.max(730, Math.min(width, 1170)),
-    // Preserve every spire inside a city; overflow scrolls instead of becoming Rest.
-    w = focused ? Math.max(visibleWidth, (f.groups[0]?.parts.length || 0) * slot) : visibleWidth,
+    // Labs fit one screen. For individual models preserve readable tap targets.
+    scrollModels = !card && s.view === 'By Model',
+    nModels = scrollModels ? sum(f.groups.map(g => g.parts.length)) : 0,
+    w = Math.max(visibleWidth, nModels * slot),
     h = small ? 356 : 486
   const mid = w / 2,
     core = h - 57,
@@ -396,27 +394,6 @@ function skyline(f, s, width, card = false, ruler = 0) {
         parts: f.groups,
       },
     ]
-  const capacity = card ? labs.length : Math.max(2, Math.floor(w / slot))
-  if (entries.length > capacity) {
-    const sorted = entries.slice().sort((a, b) => {
-        // Keep the local city reachable even when much larger cloud labs dominate.
-        if (mode === 'By Lab' && (a.name === LOCAL || b.name === LOCAL)) {
-          const pin = (g) => Number(g.name === LOCAL && (g.n > 0 || g.old > 0))
-          return pin(b) - pin(a) || b.n - a.n
-        }
-        return b.n - a.n
-      }),
-      tail = sorted.slice(capacity - 1)
-    entries = [
-      ...sorted.slice(0, capacity - 1),
-      {
-        name: 'Rest',
-        color: '#aac0d8',
-        n: sum(tail.map((x) => x.n)),
-        old: sum(tail.map((x) => x.old)),
-      },
-    ]
-  }
   const max = Math.max(1, card ? 0 : ruler, ...entries.map((x) => Math.max(x.n, x.old))),
     gap = w / Math.max(1, entries.length),
     size = Math.min(gap * 0.244, small ? 35 : mode === 'Hermes Direct' ? 86 : 52)
@@ -452,6 +429,7 @@ function skyline(f, s, width, card = false, ruler = 0) {
       card && !shareOnly ? fmt(g.n) : pct(g.n, f.total),
       card,
       focused ? i + 1 : 0,
+      !card && mode === 'By Lab' ? gap - 6 : Infinity,
     )
     if (drill || assign) front += '</g>'
   })
@@ -459,7 +437,7 @@ function skyline(f, s, width, card = false, ruler = 0) {
   const caption = card
     ? `${s.demo ? 'DEMO · ' : ''}TOKEN GRID / HERMES · ${metrics[s.lens].toUpperCase()} · ${s.period}${s.mode === 'Rise & Fade' ? ' · FADING' : ''}${s.filter ? ' · LAB' : ''}${f.step !== f.frames ? ' REPLAY' : ''}`
     : ''
-  return `<svg xmlns="http://www.w3.org/2000/svg" role="${!card && (mode === 'By Lab' || mode === 'By Model') ? 'group' : 'img'}" aria-label="Token Grid • ${total} • ${mode}" viewBox="0 0 ${w} ${h}" width="100%" style="display:block${w > visibleWidth ? `;min-width:${w}px` : ''}">${backdrop(w, h, Math.round(base * 0.69))}${back}${front}${pipe(`M6 ${h - 21}H${mid - (small ? 74 : 102)}L${mid} ${core}`, '#6cedee', f.total > 0, s.pulse?.size)}
+  return `<svg xmlns="http://www.w3.org/2000/svg" role="${!card && (mode === 'By Lab' || mode === 'By Model') ? 'group' : 'img'}" aria-label="Token Grid • ${total} • ${mode}" viewBox="0 0 ${w} ${h}" width="100%"${scrollModels ? ` data-towers="${nModels}"` : ''} style="display:block${w > visibleWidth ? `;min-width:${w}px` : ''}">${backdrop(w, h, Math.round(base * 0.69))}${back}${front}${pipe(`M6 ${h - 21}H${mid - (small ? 74 : 102)}L${mid} ${core}`, '#6cedee', f.total > 0, s.pulse?.size)}
  <polygon points="${hex(mid, core, small ? 57 : 76, 19)}" fill="#080c21" stroke="#6cedee" stroke-width="2"/><polygon points="${hex(mid, core, small ? 52 : 70, 15)}" fill="#10263b" stroke="#326275"/>${text(mid, core - 2, 'HERMES CORE', '#b7fbff', 10)}${text(mid, core + 11, total, '#6cedee', 12)}
  ${!f.total ? text(mid, base - 90, 'No recorded activity in this frame', '#b6cee9', 13) : ''}${card ? text(w * 0.71, h - 17, caption, '#cee6fb', 11) : !small ? text(w * 0.79, h - 19, 'TOKEN GRID   /   ' + metrics[s.lens].toUpperCase(), '#8498ba', 10) : ''}</svg>`
 }
@@ -505,7 +483,8 @@ function river(f, s, big = false) {
   return `<svg class="river" aria-label="Select time on chart" viewBox="0 0 1000 ${h}" width="100%" height="${big ? 260 : 88}" preserveAspectRatio="none"><path d="M0 ${h / 2}H1000" stroke="#333a59"/>${paths}<path d="M${f.step * dx - 1} 0V${h}" stroke="#fff" stroke-width="2"/></svg>`
 }
 const styles = `
-.tg{background:var(--ui-background,var(--background,#090a1f));--a:var(--portal-text-brand,var(--theme-primary,#6cedee));--line:var(--ui-stroke-secondary,#303453);--dim:var(--ui-text-secondary,#a8b4d2);color:var(--ui-text-primary,#eff2ff);font:14px/1.5 system-ui,sans-serif;max-width:1260px;margin:auto;padding:18px;box-sizing:border-box;container-type:inline-size;font-variant-numeric:tabular-nums}
+.tg{background:var(--ui-background,var(--background,#090a1f));--a:var(--portal-text-brand,var(--theme-primary,#6cedee));--line:var(--ui-stroke-secondary,#303453);--dim:var(--ui-text-secondary,#a8b4d2);color:var(--ui-text-primary,#eff2ff);font:14px/1.5 system-ui,sans-serif;max-width:1260px;margin:auto;padding:18px;box-sizing:border-box;font-variant-numeric:tabular-nums}
+.tg #welcome{container-type:inline-size}
 
 .tg *{box-sizing:border-box}
 .tg h1{font:750 22px system-ui;letter-spacing:.035em;margin:0}
@@ -514,7 +493,7 @@ const styles = `
 .tg .tag{text-transform:uppercase}
 .tg .bar,.tg .group,.tg .row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .tg .bar{justify-content:space-between;margin:10px 0}
-.tg #welcome:not([hidden]){margin:18px 0 0;padding:clamp(18px,4cqw,44px);border:1px solid var(--line);border-radius:16px;background:radial-gradient(ellipse at top left,color-mix(in srgb,var(--a) 11%,transparent),transparent 75%)}
+.tg #welcome:not([hidden]){margin:18px 0 0;padding:clamp(18px,4%,44px);border:1px solid var(--line);border-radius:16px;background:radial-gradient(ellipse at top left,color-mix(in srgb,var(--a) 11%,transparent),transparent 75%)}
 .tg #welcome h2{margin:7px 0 12px;font:750 clamp(26px,4.6cqw,46px)/1.1 system-ui;letter-spacing:-.04em}
 .tg #welcome .tag{color:var(--a);letter-spacing:.12em}
 .tg #welcome p{margin:0 0 20px;max-width:62ch;color:var(--dim);font-size:15px}
@@ -522,7 +501,7 @@ const styles = `
 .tg #welcome .row{margin-bottom:12px}
 .tg #body[inert] > :not(#stage){display:none}
 .tg #body[inert] #stage{margin-top:12px;pointer-events:none}
-@container (max-width:450px){.tg #welcome button{width:100%}}
+.tg.narrow #welcome button{width:100%}
 .tg #meaning{display:block;margin:2px 0 10px}
 .tg #moments{border-left:2px solid var(--a);padding-left:10px;margin:10px 0;overflow-wrap:anywhere}
 .tg #moments b{color:var(--a)}
@@ -537,6 +516,7 @@ const styles = `
 .tg #share h2{margin:0 0 8px}
 .tg #share label{display:block;margin:12px 0}
 .tg #share select{margin-left:10px}
+.tg.demo-page.compact select{color-scheme:dark;background:#10132b;color:#eff2ff}
 .tg .group{gap:2px;border:1px solid var(--line);border-radius:8px;padding:3px}
 .tg button,.tg select,.tg summary{cursor:pointer;font:600 12px/1.4 ui-monospace,monospace;letter-spacing:.01em;color:inherit}
 .tg button,.tg select{background:transparent;border:1px solid var(--line);padding:6px 11px;border-radius:5px}
@@ -563,7 +543,10 @@ const styles = `
 .tg [data-city]:hover > rect,.tg [data-city]:focus-visible > rect{fill:#989bff12}
 .tg .stage{border:1px solid var(--line);border-radius:14px;overflow-x:auto;overflow-y:hidden;background:#06071a;color:#e7efff}
 .tg .tag.on,.tg .num{color:var(--a)}
-.tg .track{flex:1;min-width:90px;accent-color:var(--a);cursor:pointer}
+.tg .track{flex:1;min-width:90px;accent-color:var(--a);cursor:pointer;touch-action:pan-y pinch-zoom}
+.tg #tower-nav:not([hidden]){display:flex;align-items:center;justify-content:space-between;gap:4px;margin-top:5px}
+.tg #tower-nav button{font-size:18px;min-width:44px;min-height:40px;color:var(--a)}
+.tg #tower-nav small{text-align:center;color:var(--a)}
 .tg .river{background:#0c0f29;display:block;cursor:crosshair;border-radius:5px}
 .tg .stats,.tg .cards{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:14px 0}
 .tg .cards{grid-template-columns:1fr 1fr}
@@ -608,15 +591,14 @@ const styles = `
 @media(prefers-reduced-motion:reduce){.tg *{animation:none!important}
 }
 
-@container (max-width:700px){.tg .stats{grid-template-columns:1fr 1fr}
-.tg .cards{grid-template-columns:1fr}
-.tg button,.tg select{padding:6px 7px;font-size:11px}
-.tg .group{flex-wrap:wrap}
-.tg .num{font-size:19px}
-.tg article{padding:9px}
-.tg .bar{gap:6px}
-.tg h1{font-size:19px}
-}
+.tg.compact .stats{grid-template-columns:1fr 1fr}
+.tg.compact .cards{grid-template-columns:1fr}
+.tg.compact button,.tg.compact select{padding:6px 7px;font-size:11px}
+.tg.compact .group{flex-wrap:wrap}
+.tg.compact .num{font-size:19px}
+.tg.compact article{padding:9px}
+.tg.compact .bar{gap:6px}
+.tg.compact h1{font-size:19px}
 
 `
 // Milestones use only bins already reached, never the unplayed model roster.
@@ -811,7 +793,7 @@ function mount(root, offline = false, store = null) {
     `<button type="button" data-key="${name}" aria-pressed="${on}" ${attrs}>${label}</button>`
   const buttons = (name, values, selected) =>
     `<div class="group" role="group" aria-label="${name}">${values.map((v) => btn(name, v, v === selected)).join('')}</div>`
-  root.innerHTML = `<style>${styles}</style><main class="tg"><div class="bar"><div class="row"><h1><span>⬡</span> TOKEN GRID</h1><small class="tag badge" id="status"></small></div><div class="row" id="actions"></div></div><div id="banner"></div>
+  root.innerHTML = `<style>${styles}</style><main class="tg${offline ? ' demo-page' : ''}"><div class="bar"><div class="row"><h1><span>⬡</span> TOKEN GRID</h1><small class="tag badge" id="status"></small></div><div class="row" id="actions"></div></div><div id="banner"></div>
  <section id="welcome" hidden aria-labelledby="intro-title">
   <small class="tag">Your AI usage, as a living city</small>
   <h2 id="intro-title">Welcome to Token Grid</h2>
@@ -826,9 +808,10 @@ function mount(root, offline = false, store = null) {
  <p id="pick-note"></p><label>City<select id="target"></select></label><div role="alert"></div>
  <div class="bar"><button data-key="cancel">Cancel</button><button data-key="save" class="main">Save</button></div></dialog>
  <section id="body"><div id="controls"></div><small id="meaning"></small><div id="stage" class="stage"></div>
+ <div id="tower-nav" hidden><button type="button" aria-label="Previous towers" aria-controls="stage">←</button><small></small><button type="button" aria-label="Next towers" aria-controls="stage">→</button></div>
  <div class="bar"><div class="row" id="transport"></div><div class="rail"><input class="track" type="range" min="1" aria-label="Replay position"><div class="pins" aria-hidden="true"></div></div><small id="stamp"></small></div>
  <div id="moments"><div id="latest"></div><details id="history"><summary>Milestones</summary><div class="pin-list"></div></details></div>
- <div id="race"></div><div id="stats" class="stats"></div><details open id="eras"><summary>Eras · select a point to replay</summary><div id="stream"></div></details><div id="legend"></div><div class="cards"></div><details><summary>How to read this city</summary><p>Traffic = input + cache reads + cache writes + output. Fresh excludes cache reads. Reasoning is not added again. These are counts, not charges. Labs are inferred from model names, not billing routes. Other includes unknowns. Local &amp; Open groups local labels and recognized open model families, including hosted ones. It does not verify hardware location. Collective groups ensemble and collective labels. Assign your own presets from the rankings. Select a model spire or a name on the leaderboard to choose its city. ◆ means a custom choice. Choose Automatic to undo. Select the pink tower to explore individual models. The leading model sits at the roof of each lab. Select a lab to watch models enter from below and climb by the selected metric. Ties favor earlier recorded use, then name. Scroll sideways in a focused city to see more towers.</p><p>Usage is placed at the last recorded time of each observed increment. Historical timing is approximate, especially for long sessions or when the page was closed. The first import does not reconstruct individual calls. Empty periods mean no recorded usage, not proof of inactivity.</p><p>24H rolls by the hour; day windows include today in your viewer timezone. Rise & Fade shows the trailing seven displayed days or four hours. Echo outlines the preceding window on the same scale at the end of cumulative playback. Eras shows the path to the selected time.</p><p>Ambient lines are decorative. Only measured increases trigger a bright pulse. Cumulative playback uses a fixed height per token or call for the selected view and period. A quiet interval adds nothing. Rise &amp; Fade subtracts activity as it leaves the window. Smaller categories roll into Rest on narrow screens. Select a lab below to isolate it.</p></details></section></main>`
+ <div id="race"></div><div id="stats" class="stats"></div><details open id="eras"><summary>Eras · select a point to replay</summary><div id="stream"></div></details><div id="legend"></div><div class="cards"></div><details><summary>How to read this city</summary><p>Traffic = input + cache reads + cache writes + output. Fresh excludes cache reads. Reasoning is not added again. These are counts, not charges. Labs are inferred from model names, not billing routes. Other includes unknowns. Local &amp; Open groups local labels and recognized open model families, including hosted ones. It does not verify hardware location. Collective groups ensemble and collective labels. Assign your own presets from the rankings. Select a model spire or a name on the leaderboard to choose its city. ◆ means a custom choice. Choose Automatic to undo. Select the pink tower to explore individual models. The leading model sits at the roof of each lab. Select a lab to watch models enter from below and climb by the selected metric. Ties favor earlier recorded use, then name. In By Model, swipe sideways or use the arrows to see more towers.</p><p>Usage is placed at the last recorded time of each observed increment. Historical timing is approximate, especially for long sessions or when the page was closed. The first import does not reconstruct individual calls. Empty periods mean no recorded usage, not proof of inactivity.</p><p>24H rolls by the hour; day windows include today in your viewer timezone. Rise & Fade shows the trailing seven displayed days or four hours. Echo outlines the preceding window on the same scale at the end of cumulative playback. Eras shows the path to the selected time.</p><p>Ambient lines are decorative. Only measured increases trigger a bright pulse. Cumulative playback uses a fixed height per token or call for the selected view and period. A quiet interval adds nothing. Rise &amp; Fade subtracts activity as it leaves the window. By Lab fits every city on one screen. Local is short for Local &amp; Open. Select a lab below to isolate it.</p></details></section></main>`
   const stop = () => {
     s.playing = false
     cancelAnimationFrame(timer)
@@ -893,11 +876,32 @@ function mount(root, offline = false, store = null) {
     const moved = [...root.querySelectorAll('.rank [data-assign]')].find(el => el.dataset.assign === name)
     moved?.focus({preventScroll:true})
   }
+  const stage = $('#stage'), nav = $('#tower-nav')
+  const [prev, next] = nav.querySelectorAll('button')
+  function showRange() {
+    const count = Number(stage.firstElementChild?.dataset.towers || 0)
+    const span = count ? stage.clientWidth : 0, full = count ? stage.scrollWidth : 0
+    nav.hidden = !count || !span || full <= span + 1
+    if (nav.hidden) {
+      nav.querySelector('small').textContent = ''
+      return
+    }
+    const x = Math.max(0, Math.min(stage.scrollLeft, full - span))
+    const pitch = full / count
+    const first = Math.min(count, Math.floor(x / pitch + 0.5) + 1)
+    const last = Math.max(first, Math.min(count, Math.floor((x + span) / pitch + 0.5)))
+    nav.querySelector('small').textContent = `Swipe · ${first}–${last} of ${count}`
+    prev.disabled = x < 1
+    next.disabled = x + span >= full - 1
+  }
+  stage.onscroll = showRange
+  prev.onclick = () => { stage.scrollLeft -= stage.clientWidth * 0.8 }
+  next.onclick = () => { stage.scrollLeft += stage.clientWidth * 0.8 }
   let rulerCache
   function rulerFor(data, f) {
-    const key = JSON.stringify([s.view, s.lens, s.period, s.filter, s.mode, width, [...s.overrides]])
+    const key = JSON.stringify([s.view, s.lens, s.period, s.filter, s.mode, [...s.overrides]])
     if (!rulerCache || rulerCache.key !== key || rulerCache.source !== data) {
-      rulerCache = { source:data, key, limit:fixedRuler(data, s, f.cuts, width) }
+      rulerCache = { source:data, key, limit:fixedRuler(data, s, f.cuts) }
     }
     return rulerCache.limit
   }
@@ -946,6 +950,7 @@ function mount(root, offline = false, store = null) {
       $('#meaning').textContent = ''
       for (const id of ['#controls', '#stage', '#stream', '#stats', '#legend', '.cards', '#stamp', '#race'])
         $(id).replaceChildren()
+      showRange()
       return
     }
     const priorFocusVisible = !!frame?.groups.length
@@ -964,11 +969,11 @@ function mount(root, offline = false, store = null) {
     }
     const echoButton = $('[data-key="echo"]')
     if (echoButton) echoButton.disabled = !echoAllowed
-    const stage = $('#stage')
     stage.classList.toggle('still', !motion)
     stage.innerHTML = run
       ? `<div class="run"><div class="bar"><b>30-Day Run · ${s.run}</b><small>${fmt(f.total)} ${metrics[s.lens]}</small></div>${river(f, s, true)}</div>`
       : skyline(f, s, width, false, rulerFor(data, f))
+    showRange()
     const scrub = $('.track')
     scrub.max = f.frames
     scrub.value = f.step
@@ -1082,7 +1087,7 @@ function mount(root, offline = false, store = null) {
       return
     }
     const b = e.target.closest('button')
-    if (!b) return
+    if (!b || nav.contains(b)) return
     const key = b.dataset.key,
       v = b.textContent
     if (b.dataset.jump) return jump(Number(b.dataset.jump))
@@ -1167,11 +1172,19 @@ function mount(root, offline = false, store = null) {
       render()
     }
   }
+  let layoutFrame
   const resize = new ResizeObserver(([e]) => {
     // A model debut adds a row. Height-only changes must not erase its animation.
     if (width === e.contentRect.width) return
     width = e.contentRect.width
-    if (width > 0) render()
+    // Size the pane without making the moving skyline a CSS query container:
+    // WebKit can reset vertical scroll on every redraw of that container.
+    cancelAnimationFrame(layoutFrame)
+    if (width > 0) layoutFrame = requestAnimationFrame(() => {
+      $('.tg').classList.toggle('compact', width <= 700)
+      $('.tg').classList.toggle('narrow', width <= 450)
+      render()
+    })
   })
   resize.observe($('.tg'))
   function update(next, state) {
@@ -1245,6 +1258,8 @@ function mount(root, offline = false, store = null) {
       unsubscribe?.()
       dismiss()
       resize.disconnect()
+      cancelAnimationFrame(layoutFrame)
+      stage.onscroll = prev.onclick = next.onclick = null
       $('.tg').onkeydown = $('.tg').onclick = $('.tg').onchange = $('.tg').oninput = null
       root.replaceChildren()
     },
