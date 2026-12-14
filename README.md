@@ -2,7 +2,9 @@
 
 **Your AI usage, as a living city.** Watch the models you use grow into a skyline. Press **Play** to see when a new favorite took the lead, then select a tower to see which models drove the change.
 
-[Ask Hermes to install it](#install) · [Try it without Hermes](#try-the-demo) · [What can it see?](#privacy)
+**[▶ Try Token Grid Live](https://0xalphaprime.github.io/hermes-token-grid/)** · [Ask Hermes to install it](#install) · [What can it see?](#privacy)
+
+The demo uses fictional data. Open it on your phone or computer and press **Play**. No account, download or installation required.
 
 ## Install
 
@@ -27,19 +29,17 @@ Walk me through any clicks you need from me, one at a time.
 
 [Prefer to install it yourself? Use the buttons in Hermes Desktop.](#install-without-chat)
 
-![Fictional replay: the OpenAI tower grows past Anthropic as usage accumulates](assets/replay.gif)
+[![Fictional replay: the OpenAI tower grows past Anthropic as usage accumulates. Open the live demo.](assets/replay.gif)](https://0xalphaprime.github.io/hermes-token-grid/)
 
 *Fictional history, sped up for this preview. Each tower represents a group of related models. Its height shows usage, not dollars spent.*
 
 ## Try the demo
 
-**No Hermes account or installation needed.** The demo runs in your browser with fictional data.
+1. [Open the live demo](https://0xalphaprime.github.io/hermes-token-grid/) and press **Play**.
+2. Watch OpenAI overtake Anthropic near the end of the replay.
+3. Switch from **Traffic** to **Fresh**. Anthropic takes the lead again. Why? Traffic counts tokens read from a cache. Fresh leaves those reads out.
 
-1. [Open the demo file on GitHub](docs/index.html). You’ll see a page of code. You don’t need to read or copy it.
-2. Click the **↓ Download raw file** button at the top right of the file.
-3. Open **index.html** from your Downloads folder in a browser and press **Play**.
-
-**Try this:** Let the replay finish. In **Traffic**, OpenAI has the tallest tower. Switch to **Fresh** and Anthropic takes the lead. Why? Traffic includes tokens read from a cache. Fresh leaves those reads out.
+Want to see your own history? [Copy the setup prompt into Hermes](#install).
 
 ![Six labs at the end of the fictional replay, with OpenAI in the lead](assets/city.png)
 
